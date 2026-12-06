@@ -12,4 +12,5 @@
         pollMs: 1000
         maxMessages: 200
         waitTimeoutMs: 120000
+        desktopMode: all
         debug: false

@@ -35,6 +35,8 @@ interface Config {
     waitTimeoutMs: number;
     /** DOM 选择器覆盖。 */
     selectors: SelectorConfig;
+    /** 全局桌面权限；workspace 的 .dsh/doubao-bridge.json 可覆盖。 */
+    desktopMode: 'all' | 'cloud-only';
     /** 输出诊断日志。 */
     debug: boolean;
 }
@@ -244,13 +246,57 @@ declare class DoubaoAdapter extends LlmAdapter {
 }
 
 /**
+ * Workspace 桌面权限：`all` 允许本机桌面 + 云电脑；`cloud-only` 只允许云电脑。
+ *
+ * 全局默认在插件 config 里；单个 workspace 可在
+ * `<workspace>/.dsh/doubao-bridge.json` 里覆盖：
+ *   { "desktopMode": "cloud-only" }
+ *
+ * 工具执行时按当前 agent 的 working directory 解析 workspace 根，再读覆盖文件。
+ * 模型分支的传输本身不受影响；受限的是会读写本机豆包页面的工具。
+ */
+type DesktopMode = 'all' | 'cloud-only';
+declare const DESKTOP_POLICY_FILE = ".dsh/doubao-bridge.json";
+interface DesktopPolicyState {
+    mode: DesktopMode;
+    source: 'global' | 'workspace';
+    workspacePath?: string;
+    file?: string;
+}
+interface DesktopPolicyHost {
+    globalMode: DesktopMode;
+    workingDirectory?: {
+        ensure(agent: unknown, signal?: AbortSignal): Promise<string>;
+    };
+    workspaceRegistry?: {
+        list(): Array<{
+            path: string;
+        }>;
+    };
+}
+interface DesktopPolicy {
+    resolve(agent: unknown, signal?: AbortSignal): Promise<DesktopPolicyState>;
+    set(agent: unknown, mode: DesktopMode, signal?: AbortSignal): Promise<DesktopPolicyState>;
+}
+declare function isDesktopMode(value: unknown): value is DesktopMode;
+declare function createDesktopPolicy(host: DesktopPolicyHost): DesktopPolicy;
+
+/**
+ * 面向 Agent 的工具面：状态、连接、诊断、读历史、发消息。
+ *
+ * 工具结果统一用文本渲染（JSON 太吵），方便模型直接读懂“连没连上、为什么没连上”。
+ */
+
+declare function createTools(bridge: DoubaoBridge, policy: DesktopPolicy): any[];
+
+/**
  * dsh-doubao-bridge —— 把本机豆包接成 DSH 的一个模型分支。
  *
  * 三个面：
  *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，支持 DSH 官方
  *      tool-call 流、附件、workspace/历史注入与 compaction；
  *   2. 工具：status / attach / probe / history / send / cloud_status /
- *      cloud_task / doctor；
+ *      cloud_task / desktop_policy / doctor；
  *   3. 技能：注册 `doubao-cloud-computer`，让模型知道怎么用豆包云电脑。
  *
  * 不挂独立面板，也不注册客户端 bundle；模型选择本身由 DSH 原生
@@ -262,4 +308,4 @@ declare const inject: string[];
 
 declare function apply(ctx: Context, config: Config): void;
 
-export { type BridgeStatus, type CloudStatus, Config, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, inject, name };
+export { type BridgeStatus, type CloudStatus, Config, DESKTOP_POLICY_FILE, type DesktopMode, type DesktopPolicy, type DesktopPolicyState, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, createDesktopPolicy, createTools, inject, isDesktopMode, name };

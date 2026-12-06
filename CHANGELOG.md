@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 — 2026-12-06
+
+workspace 桌面权限：允许全部桌面，或只允许云电脑。
+
+- 新增 `desktopMode: 'all' | 'cloud-only'`，默认 `all`
+- workspace 级覆盖：`<workspace>/.dsh/doubao-bridge.json` 的 `desktopMode` 优先于插件全局默认
+- 新增 `doubao_desktop_policy({ mode? })` 工具：读取/写入当前 workspace 权限
+- `cloud-only` 下拒绝 `doubao_attach`、`doubao_probe`、`doubao_history`、`doubao_send`、`doubao_doctor`，保留 `doubao_cloud_status`、`doubao_cloud_task`、`doubao_status` 和权限工具
+- `doubao_status` 增加当前桌面权限与配置来源
+- 新增 `test/policy.mjs`：global 默认、workspace 覆盖、写回、无 workspace 回退
+- 工具总数 8 → 9
+
 ## 0.4.0 — 2026-12-06
 
 把 `doubao-cloud-computer` 从“DSH 单端 runtime skill”改成 DSH ⇄ 豆包双端协议，按需加载。

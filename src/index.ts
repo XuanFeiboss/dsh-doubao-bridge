@@ -5,7 +5,7 @@
  *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，支持 DSH 官方
  *      tool-call 流、附件、workspace/历史注入与 compaction；
  *   2. 工具：status / attach / probe / history / send / cloud_status /
- *      cloud_task / doctor；
+ *      cloud_task / desktop_policy / doctor；
  *   3. 技能：注册 `doubao-cloud-computer`，让模型知道怎么用豆包云电脑。
  *
  * 不挂独立面板，也不注册客户端 bundle；模型选择本身由 DSH 原生
@@ -20,13 +20,17 @@ import { DoubaoAdapter } from './adapter.js'
 import { DoubaoBridge } from './bridge/manager.js'
 import { createTools } from './tools.js'
 import { loadBundledSkill } from './skill.js'
+import { createDesktopPolicy, type DesktopPolicyHost } from './policy.js'
 
 export const name = 'doubao-bridge'
 export const inject = ['tools', 'llm', 'skills']
 export { ConfigSchema as Config }
 export { DoubaoAdapter } from './adapter.js'
 export { DoubaoBridge } from './bridge/manager.js'
+export { createTools } from './tools.js'
 export type { BridgeStatus, CloudStatus, DoubaoMessage, DoubaoSnapshot, SendResult, ProbeResult } from './bridge/types.js'
+export { createDesktopPolicy, DESKTOP_POLICY_FILE, isDesktopMode } from './policy.js'
+export type { DesktopMode, DesktopPolicy, DesktopPolicyState } from './policy.js'
 
 export function apply(ctx: Context, config: Config): void {
   if (!config.enabled) {
@@ -60,7 +64,13 @@ export function apply(ctx: Context, config: Config): void {
     skillHints: { [bundled.name]: bundled.trigger },
   }))
 
-  for (const tool of createTools(bridge)) {
+  const policy = createDesktopPolicy({
+    globalMode: config.desktopMode,
+    workingDirectory: ctx.get('workingDirectory') as DesktopPolicyHost['workingDirectory'],
+    workspaceRegistry: ctx.get('workspaceRegistry') as DesktopPolicyHost['workspaceRegistry'],
+  })
+
+  for (const tool of createTools(bridge, policy)) {
     ctx.tools.register(tool)
   }
 

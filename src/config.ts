@@ -34,6 +34,8 @@ export interface Config {
   waitTimeoutMs: number
   /** DOM 选择器覆盖。 */
   selectors: SelectorConfig
+  /** 全局桌面权限；workspace 的 .dsh/doubao-bridge.json 可覆盖。 */
+  desktopMode: 'all' | 'cloud-only'
   /** 输出诊断日志。 */
   debug: boolean
 }
@@ -51,5 +53,7 @@ export const Config: z<Config> = z.object({
     input: z.string().default('').description('输入框选择器，留空自动探测'),
     send: z.string().default('').description('发送按钮选择器，留空自动探测'),
   }).default({ message: '', userMessage: '', input: '', send: '' }),
+  desktopMode: z.union([z.const('all'), z.const('cloud-only')]).default('all')
+    .description('全局桌面权限：all=本机桌面+云电脑，cloud-only=只允许云电脑'),
   debug: z.boolean().default(false).description('输出连接与解析诊断日志'),
 })

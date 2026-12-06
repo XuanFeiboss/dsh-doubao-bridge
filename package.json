@@ -1,6 +1,6 @@
 {
   "name": "dsh-doubao-bridge",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "DeepSeek Harness 豆包模型分支：CDP 桥接，支持工具调用、附件、workspace/历史注入与 DSH⇄豆包双端 Skill 协议。",
   "type": "module",
   "license": "MIT",

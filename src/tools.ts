@@ -9,9 +9,26 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { DoubaoBridge } from './bridge/manager.js'
 import type { BridgeStatus } from './bridge/types.js'
 import { doctor, launchDoubao } from './system.js'
+import { isDesktopMode, type DesktopMode, type DesktopPolicy, type DesktopPolicyState } from './policy.js'
 
 function text(value: string): ContentBlock[] {
   return [{ type: 'text', text: value }]
+}
+
+const LOCAL_DENIED = '当前 workspace 只允许云电脑；本机桌面工具已禁用。请用 doubao_cloud_task，或先调用 doubao_desktop_policy 切回 all。'
+
+async function desktopPolicy(policy: DesktopPolicy, exec: { agent?: unknown; signal?: AbortSignal }): Promise<DesktopPolicyState> {
+  return policy.resolve(exec.agent, exec.signal)
+}
+
+async function localDenied(policy: DesktopPolicy, exec: { agent?: unknown; signal?: AbortSignal }): Promise<string | undefined> {
+  return (await desktopPolicy(policy, exec)).mode === 'cloud-only' ? LOCAL_DENIED : undefined
+}
+
+function policyText(state: DesktopPolicyState): string {
+  const mode = state.mode === 'cloud-only' ? '只允许云电脑' : '允许全部桌面'
+  const source = state.source === 'workspace' ? 'workspace 覆盖' : '插件默认'
+  return [`桌面权限：${mode}（${source}）`, `配置：${state.file ?? '(未找到 workspace 配置文件)'}`].join('\n')
 }
 
 function statusText(status: BridgeStatus): string {
@@ -36,7 +53,7 @@ function messagesText(status: BridgeStatus, limit: number): string {
   }).join('\n\n')
 }
 
-export function createTools(bridge: DoubaoBridge) {
+export function createTools(bridge: DoubaoBridge, policy: DesktopPolicy) {
   return [
     defineTool(({
       name: 'doubao_status',
@@ -53,11 +70,18 @@ export function createTools(bridge: DoubaoBridge) {
             lastError: { type: 'string' },
           },
         },
-        render: (_args, value): ContentBlock[] => text(statusText(value as unknown as BridgeStatus)),
+        render: (_args, value): ContentBlock[] => {
+          const result = value as unknown as BridgeStatus & { desktopMode?: DesktopMode; policySource?: string; policyFile?: string }
+          const policyLine = result.desktopMode === undefined
+            ? ''
+            : `\n桌面权限：${result.desktopMode === 'cloud-only' ? '只允许云电脑' : '允许全部桌面'}（${result.policySource === 'workspace' ? 'workspace 覆盖' : '插件默认'}）`
+          return text(statusText(result) + policyLine)
+        },
       },
       presentCall: () => ({ card: 'generic', title: '🔌 查看豆包桥状态' }),
-      async execute() {
+      async execute(_args, exec) {
         const status = bridge.connected ? await bridge.refresh() : bridge.status
+        const desktop = await desktopPolicy(policy, exec)
         return {
           connected: status.connected,
           port: status.port,
@@ -72,6 +96,9 @@ export function createTools(bridge: DoubaoBridge) {
           updatedAt: status.updatedAt,
           streaming: status.streaming,
           attachedAt: status.attachedAt,
+          desktopMode: desktop.mode,
+          policySource: desktop.source,
+          policyFile: desktop.file,
         }
       },
     }) as any),
@@ -102,9 +129,13 @@ export function createTools(bridge: DoubaoBridge) {
         },
       },
       presentCall: () => ({ card: 'generic', title: '🔗 连接豆包' }),
-      async execute(args) {
+      async execute(args, exec) {
         const input = args as { port?: number; launch?: boolean }
         const port = input.port ?? bridge.status.port ?? 9333
+        const denied = await localDenied(policy, exec)
+        if (denied !== undefined) {
+          return { connected: false, port, messageCount: 0, lastError: denied, pageUrl: '', pageTitle: '', inputReady: false, sendReady: false, messages: [], rev: 0, updatedAt: '', streaming: false, attachedAt: 0 }
+        }
         let launchError: string | undefined
         let status = await bridge.attach(port)
         if (!status.connected && input.launch === true) {
@@ -166,7 +197,9 @@ export function createTools(bridge: DoubaoBridge) {
         },
       },
       presentCall: () => ({ card: 'generic', title: '🔍 探测豆包页面' }),
-      async execute() {
+      async execute(_args, exec) {
+        const denied = await localDenied(policy, exec)
+        if (denied !== undefined) return { ok: false, error: denied }
         return await bridge.probe()
       },
     }) as any),
@@ -194,9 +227,11 @@ export function createTools(bridge: DoubaoBridge) {
         },
       },
       presentCall: () => ({ card: 'generic', title: '📜 读取豆包对话' }),
-      async execute(args) {
+      async execute(args, exec) {
         const input = args as { limit?: number }
         const limit = Math.max(1, Math.min(input.limit ?? 20, 200))
+        const denied = await localDenied(policy, exec)
+        if (denied !== undefined) return { ok: false, error: denied, count: 0, messages: [] }
         if (!bridge.connected) {
           const attached = await bridge.attach()
           if (!attached.connected) return { ok: false, error: attached.lastError, count: 0, messages: [] }
@@ -247,10 +282,12 @@ export function createTools(bridge: DoubaoBridge) {
         const preview = (input.text ?? '').slice(0, 60)
         return { card: 'generic', title: `📨 发送到豆包${preview === '' ? '' : `：${preview}`}` }
       },
-      async execute(args) {
+      async execute(args, exec) {
         const input = args as { text?: string; wait?: boolean; timeoutMs?: number; files?: string[] }
         const content = (input.text ?? '').trim()
         if (content === '') return { ok: false, sent: false, reply: '', waitedMs: 0, error: 'text 为空' }
+        const denied = await localDenied(policy, exec)
+        if (denied !== undefined) return { ok: false, sent: false, reply: '', waitedMs: 0, error: denied }
         if (Array.isArray(input.files) && input.files.length > 0) {
           const uploaded = await bridge.uploadFiles(input.files)
           if (!uploaded.ok) {
@@ -362,6 +399,54 @@ export function createTools(bridge: DoubaoBridge) {
     }) as any),
 
     defineTool(({
+      name: 'doubao_desktop_policy',
+      description: '查看或设置当前 workspace 的桌面权限：all=允许本机桌面+云电脑，cloud-only=只允许云电脑。设置会写入 <workspace>/.dsh/doubao-bridge.json。',
+      parameters: {
+        mode: { type: 'string', enum: ['all', 'cloud-only'], description: '留空只读；传 all 或 cloud-only 写入当前 workspace 配置' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            ok: { type: 'boolean' },
+            mode: { type: 'string' },
+            source: { type: 'string' },
+            workspacePath: { type: 'string' },
+            file: { type: 'string' },
+            error: { type: 'string' },
+          },
+        },
+        render: (_args, value): ContentBlock[] => {
+          const result = value as { ok?: boolean; mode?: DesktopMode; source?: 'global' | 'workspace'; workspacePath?: string; file?: string; error?: string }
+          if (result.ok !== true) return text(`桌面权限操作失败：${result.error ?? '未知错误'}`)
+          return text(policyText({
+            mode: result.mode ?? 'all',
+            source: result.source ?? 'global',
+            ...(result.workspacePath === undefined ? {} : { workspacePath: result.workspacePath }),
+            ...(result.file === undefined ? {} : { file: result.file }),
+          }))
+        },
+      },
+      presentCall: (args) => {
+        const input = args as { mode?: string }
+        return { card: 'generic', title: input.mode === undefined ? '🖥️ 查看桌面权限' : `🖥️ 桌面权限 → ${input.mode}` }
+      },
+      async execute(args, exec) {
+        const input = args as { mode?: string }
+        try {
+          if (input.mode === undefined) {
+            return { ok: true, ...await policy.resolve(exec.agent, exec.signal) }
+          }
+          if (!isDesktopMode(input.mode)) return { ok: false, error: 'mode 只能是 all 或 cloud-only' }
+          return { ok: true, ...await policy.set(exec.agent, input.mode, exec.signal) }
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      },
+    }) as any),
+
+    defineTool(({
       name: 'doubao_doctor',
       description: '诊断豆包桥：列出豆包进程、安装路径、CDP 端口是否可用、端口上的页面 target，并给出下一步建议。不会杀进程。',
       parameters: {
@@ -390,9 +475,11 @@ export function createTools(bridge: DoubaoBridge) {
         },
       },
       presentCall: () => ({ card: 'generic', title: '🩺 诊断豆包桥' }),
-      async execute(args) {
+      async execute(args, exec) {
         const input = args as { port?: number }
         const port = input.port ?? bridge.status.port ?? 9333
+        const denied = await localDenied(policy, exec)
+        if (denied !== undefined) return { os: '', portOpen: false, hint: denied }
         return await doctor(port)
       },
     }) as any),

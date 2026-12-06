@@ -16,6 +16,14 @@
 - 连接方式：Chrome DevTools Protocol（CDP）注入渲染进程，不依赖截图/OCR
 - 兼容：走 DSH 原生 model catalog；原生模型选择器和读 `ctx.modelDirectories` 的 `dsh-composer-model-controls` 都会看到这个分支
 
+## 0.5.0 新增
+
+- **workspace 桌面权限**：新增 `desktopMode`，可选 `all`（允许本机桌面 + 云电脑）或 `cloud-only`（只允许云电脑）。
+- **workspace 级覆盖**：在 workspace 根目录写 `.dsh/doubao-bridge.json` 即可覆盖全局默认；子目录会匹配最近的 workspace 根。
+- **`doubao_desktop_policy` 工具**：查看或写入当前 workspace 的权限，不用手工编辑 JSON。
+- **cloud-only 强制拦截**：`doubao_attach`、`doubao_probe`、`doubao_history`、`doubao_send`、`doubao_doctor` 会明确拒绝；`doubao_cloud_status` / `doubao_cloud_task` 仍可用，`doubao_status` 只读状态和当前权限。
+- 模型分支的传输不受影响；限制作用于会读写本机豆包桌面的工具。
+
 ## 0.4.0 新增
 
 - **DSH ⇄ 豆包双端 Skill 协议**：`doubao-cloud-computer` 不再只存在于 DSH。DSH 侧保留完整 `SKILL.md`，豆包侧只收一行 `name|trigger` manifest；需要正文时通过 DSH `skill` 工具按需加载，加载一次后不再重复传输。
@@ -48,13 +56,13 @@
 ## 安装
 
 ```powershell
-dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.4.0.tgz"
+dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.5.0.tgz"
 ```
 
 或直接从 GitHub 安装：
 
 ```powershell
-dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.4.0"
+dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.5.0"
 ```
 
 装完**完全退出 DSH**（托盘也退），再启动。
@@ -159,6 +167,40 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
 
 云电脑入口依赖豆包工作客户端版本；找不到“工作任务/云电脑”时，工具会返回明确错误，不会假装切换成功。
 
+## workspace 桌面权限
+
+两种模式：
+
+| 模式 | 含义 | 本机桌面工具 | 云电脑工具 |
+| --- | --- | --- | --- |
+| `all` | 允许全部桌面 | 可用 | 可用 |
+| `cloud-only` | 只允许云电脑 | `doubao_attach` / `doubao_probe` / `doubao_history` / `doubao_send` / `doubao_doctor` 拒绝 | `doubao_cloud_status` / `doubao_cloud_task` 可用 |
+
+三层配置，优先级从高到低：
+
+1. **workspace 覆盖**：`<workspace>/.dsh/doubao-bridge.json`
+   ```json
+   { "desktopMode": "cloud-only" }
+   ```
+2. **插件全局默认**：`cordis.patch.yml` 的 `doubao-bridge.config.desktopMode`
+3. **内置默认**：`all`
+
+用工具切换当前 workspace：
+
+```json
+{"mode": "cloud-only"}
+```
+
+或只读：
+
+```json
+{}
+```
+
+`doubao_desktop_policy` 会返回 `mode`、`source`（`workspace` / `global`）和实际配置文件路径。`cloud-only` 下仍保留 `doubao_status` 只读状态和 `doubao_desktop_policy`，方便切回 `all`。
+
+注意：模型分支本身仍把对话发到当前豆包页面；“只允许云电脑”限制的是会读写本机豆包桌面的工具，不是 DSH 的模型传输。
+
 ## 配置
 
 `cordis.patch.yml` 里的 `doubao-bridge` 行可以整行覆盖：
@@ -173,6 +215,7 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
     pollMs: 1000
     maxMessages: 200
     waitTimeoutMs: 120000
+    desktopMode: all   # all | cloud-only；workspace 可覆盖
     selectors:
       message: ''      # 消息正文节点，留空用 [data-testid="message_text_content"]
       userMessage: ''  # 用户消息容器，留空按角色/几何判断
@@ -189,15 +232,16 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
 
 ## 工具
 
-模型分支之外，插件注册 8 个工具，给没选豆包分支的 Agent 显式操作豆包：
+模型分支之外，插件注册 9 个工具，给没选豆包分支的 Agent 显式操作豆包：
 
-- `doubao_status`：连接状态、页面、消息条数、最近错误
+- `doubao_status`：连接状态、页面、消息条数、最近错误、当前桌面权限
 - `doubao_attach({ port?, launch? })`：连接；Windows 下 `launch=true` 可在豆包未运行时带调试端口启动
 - `doubao_probe`：DOM 探测，改版校准用
 - `doubao_history({ limit? })`：读最近消息
 - `doubao_send({ text, wait?, timeoutMs?, files? })`：发消息并等回复，可先上传附件
 - `doubao_cloud_status`：查看本地电脑/云电脑
 - `doubao_cloud_task({ text, files?, wait?, timeoutMs? })`：切云电脑并发任务
+- `doubao_desktop_policy({ mode? })`：查看/设置当前 workspace 的 `all` / `cloud-only`
 - `doubao_doctor({ port? })`：进程、安装路径、端口、target 诊断
 
 ## 为什么是 CDP 注入，不是扫内存
