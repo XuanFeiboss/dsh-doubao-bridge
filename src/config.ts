@@ -39,7 +39,7 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
-  enabled: z.boolean().default(true).description('总开关：关闭后不注入、不注册工具与面板'),
+  enabled: z.boolean().default(true).description('总开关：关闭后不注册模型分支与工具'),
   cdpPort: z.number().default(9333).min(1024).max(65535).description('豆包客户端的 Chrome DevTools 调试端口'),
   autoAttach: z.boolean().default(true).description('插件启动时自动尝试连接豆包页面'),
   pollMs: z.number().default(1000).min(200).max(10000).description('页面快照轮询间隔（毫秒）'),

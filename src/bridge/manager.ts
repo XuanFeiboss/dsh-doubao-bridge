@@ -233,7 +233,15 @@ export class DoubaoBridge {
    * 发一条消息并等待豆包回复。
    * 以“发送前的消息条数”为基线，等新的 assistant 消息出现且连续两次不变。
    */
-  async send(text: string, options: { wait?: boolean; timeoutMs?: number } = {}): Promise<SendResult> {
+  async send(
+    text: string,
+    options: {
+      wait?: boolean
+      timeoutMs?: number
+      /** 每次抓到新的回复文本时回调，用于把豆包的流式输出转给 DSH。 */
+      onUpdate?: (reply: string, streaming: boolean) => void
+    } = {},
+  ): Promise<SendResult> {
     const wait = options.wait !== false
     const timeoutMs = options.timeoutMs ?? this.config.waitTimeoutMs
     if (!this.connected) {
@@ -271,14 +279,17 @@ export class DoubaoBridge {
           stable += 1
         } else {
           stable = 0
+          if (assistant.text !== lastText) options.onUpdate?.(assistant.text, snapshot.streaming)
           lastText = assistant.text
         }
         if (stable >= 2) {
+          options.onUpdate?.(assistant.text, false)
           return { ok: true, sent: true, reply: assistant.text, waitedMs: Date.now() - started, via: submitted.via }
         }
       }
     }
 
+    options.onUpdate?.(lastText, false)
     return {
       ok: sawNew,
       sent: true,

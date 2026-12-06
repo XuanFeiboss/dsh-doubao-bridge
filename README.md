@@ -1,45 +1,47 @@
 # dsh-doubao-bridge
 
-把豆包客户端接进 DeepSeek Harness：**监听豆包对话 → 镜像到 DSH 侧边面板 → 从面板或工具发消息回豆包**。
+把本机豆包接成 DeepSeek Harness 的**一个模型分支**，不单独开面板。
+
+装好后在 DSH 模型选择器里会出现：
+
+```
+豆包
+└── 本机豆包   [本机]
+```
+
+选中它，之后在 DSH 输入框里正常对话即可：DSH 把当前轮真实用户消息发到豆包当前会话，豆包的回复再流式回到 DSH。
 
 - 宿主：DSH 0.2.x（`web` profile），Node 22.19+ / 24+
 - 豆包侧：Windows 桌面客户端（内置 Chromium），或 Chromium 内核的豆包网页版
 - 连接方式：Chrome DevTools Protocol（CDP）注入渲染进程，不依赖截图/OCR
+- 兼容：走 DSH 原生 model catalog；原生模型选择器和读 `ctx.modelDirectories` 的 `dsh-composer-model-controls` 都会看到这个分支
 
-## 它能做什么
+## 它是什么
 
-| 能力 | 入口 |
-| --- | --- |
-| 实时镜像豆包当前对话 | 输入框上方「豆包」胶囊 → 右侧抽屉 |
-| 从 DSH 面板发消息到豆包 | 抽屉底部输入框 |
-| 让 Agent 读豆包最近对话 | 工具 `doubao_history` |
-| 让 Agent 发消息并取回复 | 工具 `doubao_send` |
-| 连接/诊断/选择器探测 | `doubao_attach`、`doubao_doctor`、`doubao_probe` |
+- 一个标准 `LlmAdapter`：`providerInfo` 返回 `豆包`，`listModels` 返回 `本机豆包`
+- 一个模型分支：注册进 `ctx.llm`，由 DSH 的模型控件切换，不注册任何客户端 bundle
+- 一个文本桥：只把真实用户消息发到豆包，把回复按增量转成 DSH 的 `text-delta`
 
-## 为什么是“注入渲染进程”，不是扫内存
+## 它不是什么
 
-豆包桌面端自带一整个 Chromium 分支（147.x），消息文本活在 V8 堆里，受压缩指针、JIT 和内部分代影响；直接 `ReadProcessMemory` 扫字符串既不稳定，也会随版本失效。
-
-这里做的是**同一件事的另一半**：通过 CDP 把桥接脚本注入页面主世界（MAIN world），拿到 `document`、`MutationObserver` 和输入框事件。它落在渲染进程内存里，但不解析堆布局，所以豆包小版本更新不会整体失效；真改版时只需要换 DOM 选择器。
-
-前提是豆包进程开放了 `--remote-debugging-port`。如果客户端安全策略禁用了 DevTools，插件会明确报“端口没开”，不会假装连上。
+- 不是独立侧边面板，也没有「豆包」胶囊按钮
+- 不是扫 V8 堆。豆包内置 Chromium 147，直接扫内存会被压缩指针/JIT/版本漂移拖垮
+- 不支持 function calling。豆包网页没有工具调用协议；需要工具时切回原生模型
+- 不会把 DSH 的 `time-context`、`skill-catalog` 等注入上下文发到豆包；会话标题也在本地生成，不污染豆包会话
 
 ## 安装
 
 ```powershell
-# 1. 装插件（路径换成你的 tgz）
-dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.1.0.tgz"
-
-# 2. 完全退出 DSH（托盘也退），再启动
+dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.2.0.tgz"
 ```
 
-仓库是私有的；从 GitHub 安装需要本机已配置好 GitHub 凭据：
+或直接从 GitHub 安装：
 
 ```powershell
-dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.1.0"
+dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.2.0"
 ```
 
-拿不到仓库权限时，直接用上面的 tgz 安装即可。
+装完**完全退出 DSH**（托盘也退），再启动。
 
 ## 让豆包开放调试端口
 
@@ -51,15 +53,29 @@ dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.1.0"
   --remote-allow-origins=*
 ```
 
-或者用仓库里的脚本：
+办公版把 `Doubao.exe` 换成 `DoubaoWork.exe`。也可以用仓库里的脚本：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\launch-doubao-debug.ps1 -Port 9333
 ```
 
-启动后回到 DSH，点「豆包」胶囊里的「连接」；连不上就跑一次工具 `doubao_doctor`，它会告诉你：豆包在不在跑、装在哪、9333 通不通、端口上有没有豆包页面。
-
 > 豆包已经在跑但没带调试端口时，Chromium 单例会忽略新参数。插件不会自动杀进程，请自己完全退出后重开。
+
+## 使用
+
+1. 启动带调试端口的豆包，打开一个对话页
+2. 打开 DSH，新建或进入一个会话
+3. 点输入框右下角的模型控件，选择 `豆包 → 本机豆包`
+4. 正常输入并发送
+
+行为说明：
+
+- 豆包当前打开的对话就是上下文；在豆包里切换对话，DSH 这边下一轮也会跟着切
+- DSH 切换到豆包之前的历史不会回放给豆包；豆包只看到选中之后你发的消息
+- 每轮只发送最后一条 `source.kind === "user"` 的真实用户消息
+- 会话标题在本地从首条用户消息生成，不会占用豆包一次请求
+- 长对话触发 DSH 自动压缩（`purpose: "compaction"`）时，豆包分支会明确报不支持；建议新建会话或切回原生模型
+- 工具调用、附件、语音、多账号隔离都不支持
 
 ## 配置
 
@@ -85,11 +101,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\launch-doubao-debug.ps1 -Port
 
 豆包改版导致抓不到消息或发不出去时：
 
-1. 在 DSH 里调用 `doubao_probe`；
-2. 看 `counts`、`samples`、`input`、`send`、`testIds`；
-3. 把对应的 CSS 选择器填进 `selectors`，重启 DSH。
+1. 调用工具 `doubao_probe`
+2. 看 `counts`、`samples`、`input`、`send`、`testIds`
+3. 把对应 CSS 选择器填进 `selectors`，重启 DSH
 
 ## 工具
+
+模型分支之外，插件仍注册 6 个工具，给没选豆包分支的 Agent 显式操作豆包：
 
 - `doubao_status`：连接状态、页面、消息条数、最近错误
 - `doubao_attach({ port?, launch? })`：连接；Windows 下 `launch=true` 可在豆包未运行时带调试端口启动
@@ -98,42 +116,38 @@ powershell -ExecutionPolicy Bypass -File .\scripts\launch-doubao-debug.ps1 -Port
 - `doubao_send({ text, wait?, timeoutMs? })`：发消息并等回复
 - `doubao_doctor({ port? })`：进程、安装路径、端口、target 诊断
 
-## 面板
+## 为什么是 CDP 注入，不是扫内存
 
-`conversation.composer.dock` 里的「豆包」胶囊是入口。打开后：
+豆包桌面端自带一整个 Chromium 分支（147.x），消息文本活在 V8 堆里，受压缩指针、JIT 和内部分代影响；直接 `ReadProcessMemory` 扫字符串既不稳定，也会随版本失效。
 
-- 顶部状态：页面标题、消息数、最近同步时间
-- 中间：用户消息靠右、豆包回复靠左，1 秒级刷新
-- 底部：输入后 Enter 发送，Shift+Enter 换行
-- 「重连」会重新 attach 并补注入（豆包内部换页后脚本丢了也能恢复）
+这里通过 CDP 把桥接脚本注入页面主世界（MAIN world），拿到 `document`、`MutationObserver` 和输入框事件。它落在渲染进程内存里，但不解析堆布局，所以豆包小版本更新不会整体失效；真改版时只需要换 DOM 选择器。
+
+前提是豆包进程开放了 `--remote-debugging-port`。如果客户端安全策略禁用了 DevTools，插件会明确报“端口没开”，不会假装连上。
 
 ## 安全与边界
 
-- HTTP API 只注册在 loopback DSH 服务上，并要求插件启动时生成的一次性 token；token 通过 index 注入写进页面全局，请求走 header。SSE 受浏览器 `EventSource` 限制，token 放在本机查询串里，不落公网。
-- 插件不会读取豆包账号密码、不会上传对话；消息只存在 DSH 进程内存与页面 DOM 里。
-- `doubao_send` 会真实操作豆包窗口并发送内容，调用前请确认文本。
-- 不支持：多账号隔离、附件上传、语音、豆包内部路由跳转后的历史回填（会重新注入并继续抓当前页）。
+- CDP 端口只应开在 loopback；不要把 9333 暴露到局域网
+- 插件不读取豆包账号密码、不上传对话；消息只存在 DSH 进程和豆包页面 DOM 里
+- `doubao_send` 会真实操作豆包窗口并发送内容，调用前请确认文本
+- 豆包分支是文本对话，不要用它跑依赖工具调用的任务
+- 不支持：多账号隔离、附件上传、语音、豆包内部路由跳转后的历史回填
 
 ## 已验证
 
-- 假豆包页面 + 真 Chromium + CDP：attach、初始消息、输入框/发送按钮、发送、流式回复、连续两条消息，全部通过。
-- 真实豆包网页版（`https://www.doubao.com/chat/`，未登录态）：输入框 `.tiptap.ProseMirror`、填写、发送按钮 `#flow-end-msg-send`、提交后抽到用户消息，全部通过。
-- DSH 0.2.2-rc.5 干净 profile：`dsh plugin add` 后自动并入 bundles，服务端工具/HTTP 路由注册，客户端胶囊在会话 composer 中挂载，面板能连假豆包并双向收发。
-- 未验证：Windows 桌面客户端实机。桌面端与网页版共用 Chromium DOM，预期一致；差异只在启动参数与安装路径，`doubao_doctor` 会给出诊断。
+- DSH 模型选择器出现 `豆包 → 本机豆包`，与原生 model catalog 正常合并
+- 选中该分支后发送“模型分支测试三”，豆包假页面回复被流式写回 DSH，回合正常完成
+- 会话标题在本地生成，未发到豆包
+- DSH 的 `time-context` 注入被过滤，不会当成用户消息发出去
+- 假豆包页面 + 真 Chromium + CDP：attach、发送、流式回复、连续两轮，全部通过
+- 真实豆包网页版：输入框 `.tiptap.ProseMirror`、填写、发送按钮 `#flow-end-msg-send`、用户消息抽取通过
+- 未验证：Windows 桌面客户端实机。桌面端和网页版共用 Chromium DOM，差异主要在启动参数和安装路径
 
 ## 开发
 
 ```bash
 npm install
 npm run build
+node test/adapter.mjs       # 模型分支流式桥
 node test/integration.mjs   # 真 Chromium + CDP + 假豆包页面
 node test/real-probe.mjs    # 真实豆包网页版选择器自检（需要外网）
 ```
-node test/real-probe.mjs    # 真豆包网页版选择器自检（需要外网）
-```
-
-测试覆盖：CDP 连接、注入、消息抽取、角色判定、填写、点击发送、等待回复、连续两轮。
-
-## License
-
-MIT

@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
+import { LlmAdapter, LlmModelInfo, LlmResolvedModelInfo, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm';
 
 /**
  * 插件配置：CDP 端口、轮询节奏与可覆盖的 DOM 选择器。
@@ -151,6 +152,8 @@ declare class DoubaoBridge {
     send(text: string, options?: {
         wait?: boolean;
         timeoutMs?: number;
+        /** 每次抓到新的回复文本时回调，用于把豆包的流式输出转给 DSH。 */
+        onUpdate?: (reply: string, streaming: boolean) => void;
     }): Promise<SendResult>;
     /** 提供端口诊断，不建立连接。 */
     diagnosePort(port?: number): Promise<{
@@ -162,12 +165,39 @@ declare class DoubaoBridge {
 }
 
 /**
- * dsh-doubao-bridge —— 把豆包客户端接进 DeepSeek Harness。
+ * DSH 模型分支：把本机豆包当成一个普通 provider 注册进 `ctx.llm`。
  *
- * 三个面：
- *   1. CDP 注入：连上豆包页面，注入桥接脚本，抓消息、填输入、点发送；
- *   2. 工具：doubao_status / attach / probe / history / send / doctor；
- *   3. Web 面板：SSE 实时镜像 + 输入框，和豆包双向同步。
+ * 模型选择器（含 dsh-composer-model-controls）读的是同一份 model catalog，
+ * 因此这里不需要任何自定义客户端 UI：`providerInfo` + `listModels` 就足够
+ * 让「豆包 / 本机豆包」出现在模型分支里。
+ *
+ * 豆包网页本身没有 function calling，这一支只做文本对话；工具调用请切回
+ * 原生模型。每一轮只把 DSH 的最后一条用户文本发到豆包当前会话，回复按
+ * 页面快照增量转成 text-delta。
+ */
+
+declare class DoubaoAdapter extends LlmAdapter {
+    private readonly bridge;
+    constructor(bridge: DoubaoBridge);
+    providerInfo(provider: string): {
+        id: string;
+        name: string;
+    };
+    listModels(provider: string): Promise<readonly LlmModelInfo[]>;
+    resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo>;
+    stream(options: GenerateOptions): AsyncIterable<StreamChunk>;
+}
+
+/**
+ * dsh-doubao-bridge —— 把本机豆包接成 DSH 的一个模型分支。
+ *
+ * 两个面：
+ *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，模型选择器直接可选；
+ *   2. 工具：doubao_status / attach / probe / history / send / doctor，
+ *      给未选择豆包分支的 Agent 显式操作豆包用。
+ *
+ * 不再挂独立面板，也不再注册客户端 bundle；模型选择本身由 DSH 原生
+ * model catalog 和 dsh-composer-model-controls 共用。
  */
 
 declare const name = "doubao-bridge";
@@ -175,4 +205,4 @@ declare const inject: string[];
 
 declare function apply(ctx: Context, config: Config): void;
 
-export { type BridgeStatus, Config, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, inject, name };
+export { type BridgeStatus, Config, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, inject, name };

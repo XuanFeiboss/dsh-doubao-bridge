@@ -1,24 +1,26 @@
 /**
- * dsh-doubao-bridge —— 把豆包客户端接进 DeepSeek Harness。
+ * dsh-doubao-bridge —— 把本机豆包接成 DSH 的一个模型分支。
  *
- * 三个面：
- *   1. CDP 注入：连上豆包页面，注入桥接脚本，抓消息、填输入、点发送；
- *   2. 工具：doubao_status / attach / probe / history / send / doctor；
- *   3. Web 面板：SSE 实时镜像 + 输入框，和豆包双向同步。
+ * 两个面：
+ *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，模型选择器直接可选；
+ *   2. 工具：doubao_status / attach / probe / history / send / doctor，
+ *      给未选择豆包分支的 Agent 显式操作豆包用。
+ *
+ * 不再挂独立面板，也不再注册客户端 bundle；模型选择本身由 DSH 原生
+ * model catalog 和 dsh-composer-model-controls 共用。
  */
 
-import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-tools'
 import { Config as ConfigSchema, type Config } from './config.js'
+import { DoubaoAdapter } from './adapter.js'
 import { DoubaoBridge } from './bridge/manager.js'
 import { createTools } from './tools.js'
-import { createHttpApi } from './http.js'
-import type { BridgeStatus } from './bridge/types.js'
 
 export const name = 'doubao-bridge'
-export const inject = ['tools']
+export const inject = ['tools', 'llm']
 export { ConfigSchema as Config }
+export { DoubaoAdapter } from './adapter.js'
 export { DoubaoBridge } from './bridge/manager.js'
 export type { BridgeStatus, DoubaoMessage, DoubaoSnapshot, SendResult, ProbeResult } from './bridge/types.js'
 
@@ -32,22 +34,16 @@ export function apply(ctx: Context, config: Config): void {
     ? (message: string) => { console.log(message) }
     : () => { /* quiet */ }
   const bridge = new DoubaoBridge(config, log)
-  const token = randomBytes(16).toString('hex')
+
+  ctx.llm.registerAdapter(['doubao'], new DoubaoAdapter(bridge))
 
   for (const tool of createTools(bridge)) {
     ctx.tools.register(tool)
   }
 
-  let publish: ((status: BridgeStatus) => void) | undefined
-  let lastRev = -1
   const poll = setInterval(() => {
     if (!bridge.connected) return
-    void bridge.refresh().then((status) => {
-      if (status.rev !== lastRev) {
-        lastRev = status.rev
-        publish?.(status)
-      }
-    }).catch(() => { /* refresh 自己会记录错误 */ })
+    void bridge.refresh().catch(() => { /* refresh 自己会记录错误 */ })
   }, config.pollMs)
   poll.unref?.()
   ctx.effect(() => () => { clearInterval(poll) }, 'doubao-bridge: poll')
@@ -64,29 +60,7 @@ export function apply(ctx: Context, config: Config): void {
   }
   ctx.effect(() => () => { if (retry !== undefined) clearInterval(retry) }, 'doubao-bridge: retry')
 
-  // Web profile：注册面板 API，并把一次性 token 注入页面。
-  const ctxAny = ctx as unknown as {
-    inject: (deps: string[], callback: (inner: any) => void) => void
-  }
-  ctxAny.inject(['webServer'], (webCtx: any) => {
-    const api = createHttpApi(bridge, token)
-    publish = api.publish
-    const disposers: Array<() => void> = api.routes.map((route) => webCtx.webServer.register(route) as () => void)
-    webCtx.effect(() => () => {
-      api.close()
-      for (const dispose of disposers) dispose()
-    }, 'doubao-bridge: http api')
-    webCtx.on('webserver/index-inject', (table: Array<Record<string, unknown>>) => {
-      table.push({
-        kind: 'global',
-        name: '__DSH_DOUBAO_BRIDGE__',
-        value: { token, base: '/dsh-doubao-bridge' },
-      })
-    })
-    log('[doubao-bridge] http api registered at /dsh-doubao-bridge')
-  })
-
   ctx.effect(() => () => { void bridge.detach() }, 'doubao-bridge: detach')
 
-  console.log(`[doubao-bridge] 已启用：端口 ${String(config.cdpPort)}，自动连接=${config.autoAttach ? '开' : '关'}`)
+  console.log(`[doubao-bridge] 已注册模型分支：doubao / 本机豆包（CDP 端口 ${String(config.cdpPort)}，自动连接=${config.autoAttach ? '开' : '关'}）`)
 }
