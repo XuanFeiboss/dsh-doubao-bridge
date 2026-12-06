@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>豆包 - 假页面</title>
+  <style>
+    body { font: 14px/1.6 sans-serif; background: #f6f7fb; margin: 0; }
+    #chat { max-width: 760px; margin: 0 auto; padding: 24px; min-height: 60vh; }
+    .message { display: flex; margin: 10px 0; }
+    .message.user { justify-content: flex-end; }
+    .message.assistant { justify-content: flex-start; }
+    .message [data-testid="message_text_content"] {
+      max-width: 78%; padding: 10px 12px; border-radius: 10px; background: #fff; white-space: pre-wrap;
+    }
+    .message.user [data-testid="message_text_content"] { background: #2b5cff; color: #fff; }
+    #composer { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #e3e5ec; padding: 12px; }
+    .bar { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+    .tiptap { flex: 1; min-height: 40px; border: 1px solid #d5d8e2; border-radius: 8px; padding: 8px; background: #fff; }
+    #flow-end-msg-send { height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: #2b5cff; color: #fff; }
+  </style>
+</head>
+<body>
+  <div id="chat">
+    <div class="message assistant"><div data-testid="message_text_content">你好，我是豆包。</div></div>
+  </div>
+  <div id="composer" data-testid="chat_input">
+    <div class="bar">
+      <div class="tiptap ProseMirror" contenteditable="true"><p><br></p></div>
+      <button id="flow-end-msg-send" aria-label="发送">发送</button>
+    </div>
+  </div>
+  <script>
+    const chat = document.getElementById('chat')
+    const editor = document.querySelector('.ProseMirror')
+    const send = document.getElementById('flow-end-msg-send')
+
+    function add(role, text) {
+      const row = document.createElement('div')
+      row.className = 'message ' + role
+      const content = document.createElement('div')
+      content.setAttribute('data-testid', 'message_text_content')
+      content.textContent = text
+      row.appendChild(content)
+      chat.appendChild(row)
+      return content
+    }
+
+    send.addEventListener('click', () => {
+      const text = (editor.innerText || '').trim()
+      if (text === '') return
+      add('user', text)
+      editor.innerHTML = '<p><br></p>'
+      window.setTimeout(() => {
+        const target = add('assistant', '')
+        const full = '收到：' + text + '。这是测试回复，用于验证监听与回传。'
+        let index = 0
+        const timer = window.setInterval(() => {
+          index += 1
+          target.textContent = full.slice(0, index)
+          if (index >= full.length) window.clearInterval(timer)
+        }, 12)
+      }, 260)
+    })
+  </script>
+</body>
+</html>

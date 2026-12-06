@@ -1,0 +1,15 @@
+# dsh-doubao-bridge bundle patch.
+#
+# 只插入一行插件；所有参数都有默认值，可在 profile 的 cordis.patch.yml
+# 里按 id 覆盖（整行 config 替换）。
+- insert:
+    - id: doubao-bridge
+      name: 'dsh-doubao-bridge'
+      config:
+        enabled: true
+        cdpPort: 9333
+        autoAttach: true
+        pollMs: 1000
+        maxMessages: 200
+        waitTimeoutMs: 120000
+        debug: false
