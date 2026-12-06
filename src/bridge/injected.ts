@@ -19,7 +19,7 @@ export function buildBridgeScript(cfg: InjectConfig): string {
 }
 
 function bridgeMain(CFG: InjectConfig): void {
-  const VERSION = 2
+  const VERSION = 3
   const w = window as unknown as Record<string, any>
   if (w.__DSH_DOUBAO__ !== undefined && w.__DSH_DOUBAO__.version === VERSION) {
     w.__DSH_DOUBAO__.configure(CFG)
@@ -254,6 +254,114 @@ function bridgeMain(CFG: InjectConfig): void {
     }
   }
 
+  const findRuntimeButton = (): HTMLElement | null => {
+    const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"], div, span')) as HTMLElement[]
+    const candidates = nodes.filter((el) => {
+      if (!visible(el)) return false
+      const text = norm(el.innerText ?? el.textContent ?? '')
+      if (text !== '本地电脑' && text !== '云电脑') return false
+      const rect = el.getBoundingClientRect()
+      return rect.width > 8 && rect.height > 8 && rect.width < 420 && rect.height < 100
+    })
+    candidates.sort((a, b) => {
+      const ra = a.getBoundingClientRect()
+      const rb = b.getBoundingClientRect()
+      return ra.width * ra.height - rb.width * rb.height
+    })
+    return candidates[0] ?? null
+  }
+
+  const clickNode = (el: HTMLElement): void => {
+    try {
+      el.scrollIntoView({ block: 'center' })
+    } catch { /* ignore */ }
+    const rect = el.getBoundingClientRect()
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+    }
+    try { el.dispatchEvent(new PointerEvent('pointerdown', init)) } catch { /* ignore */ }
+    try { el.dispatchEvent(new MouseEvent('mousedown', init)) } catch { /* ignore */ }
+    try { el.dispatchEvent(new MouseEvent('mouseup', init)) } catch { /* ignore */ }
+    try { el.click() } catch { /* ignore */ }
+  }
+
+  const findTextNode = (needle: string): HTMLElement | null => {
+    const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"], a, div, span')) as HTMLElement[]
+    const candidates = nodes.filter((el) => {
+      if (!visible(el)) return false
+      const text = norm(el.innerText ?? el.textContent ?? '')
+      if (text !== needle) return false
+      const rect = el.getBoundingClientRect()
+      return rect.width > 6 && rect.height > 6 && rect.width < 460 && rect.height < 120
+    })
+    candidates.sort((a, b) => {
+      const ra = a.getBoundingClientRect()
+      const rb = b.getBoundingClientRect()
+      return ra.width * ra.height - rb.width * rb.height
+    })
+    return candidates[0] ?? null
+  }
+
+  const cloudStatus = (): Record<string, unknown> => {
+    const runtime = findRuntimeButton()
+    const runtimeText = runtime === null ? '' : norm(runtime.innerText ?? runtime.textContent ?? '')
+    return {
+      ok: true,
+      mode: runtimeText === '云电脑' ? 'cloud' : runtimeText === '本地电脑' ? 'local' : 'unknown',
+      runtimeText,
+      inputReady: findInput() !== null,
+      sendReady: findSend() !== null,
+      url: location.href,
+      title: document.title,
+      body: norm(document.body?.innerText ?? '').slice(0, 300),
+    }
+  }
+
+  const ensureCloudRuntime = async (): Promise<Record<string, unknown>> => {
+    const before = cloudStatus()
+    if (before.inputReady === true && before.mode === 'cloud') return { ...before, changed: false }
+
+    // 不在工作任务页时，先点左侧“工作任务”。找不到也没关系，后面继续尝试运行时按钮。
+    // 注意：聊天页也有输入框，所以不能只看 inputReady；只要没有运行时按钮就尝试切工作任务。
+    if (findRuntimeButton() === null && findTextNode('工作任务') !== null) {
+      clickNode(findTextNode('工作任务')!)
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+    }
+
+    const runtime = findRuntimeButton()
+    if (runtime !== null && norm(runtime.innerText ?? runtime.textContent ?? '') !== '云电脑') {
+      clickNode(runtime)
+      await new Promise((resolve) => setTimeout(resolve, 350))
+    }
+
+    const cloud = findTextNode('云电脑')
+    if (cloud !== null) {
+      clickNode(cloud)
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+    } else if (norm(document.body?.innerText ?? '').includes('云电脑')) {
+      // 有的版本把“云电脑”做成菜单项，文本里带图标/副标题；退化为按包含匹配。
+      const nodes = Array.from(document.querySelectorAll('[role="menuitem"], button, div')) as HTMLElement[]
+      const hit = nodes.find((el) => {
+        if (!visible(el)) return false
+        const text = norm(el.innerText ?? el.textContent ?? '')
+        if (text !== '云电脑' && !text.startsWith('云电脑')) return false
+        const rect = el.getBoundingClientRect()
+        return rect.width > 6 && rect.height > 6 && rect.width < 460 && rect.height < 100
+      })
+      if (hit !== undefined) {
+        clickNode(hit)
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+    }
+
+    const after = cloudStatus()
+    return { ...after, changed: true }
+  }
+
   const probe = (): Record<string, unknown> => {
     const count = (sel: string): number => {
       try { return document.querySelectorAll(sel).length } catch { return -1 }
@@ -330,5 +438,7 @@ function bridgeMain(CFG: InjectConfig): void {
     fill,
     submit,
     inputText,
+    cloudStatus,
+    ensureCloudRuntime,
   }
 }

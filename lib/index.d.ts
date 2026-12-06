@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-import { LlmAdapter, LlmModelInfo, LlmResolvedModelInfo, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm';
+import { LlmAdapter, ContentBlock, LlmModelInfo, LlmResolvedModelInfo, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm';
 
 /**
  * 插件配置：CDP 端口、轮询节奏与可覆盖的 DOM 选择器。
@@ -110,6 +110,19 @@ interface SendResult {
     via?: string;
     error?: string;
 }
+/** 豆包工作的运行环境状态。 */
+interface CloudStatus {
+    ok: boolean;
+    mode: 'local' | 'cloud' | 'unknown';
+    runtimeText?: string;
+    inputReady: boolean;
+    sendReady: boolean;
+    url: string;
+    title: string;
+    body: string;
+    changed?: boolean;
+    error?: string;
+}
 
 /**
  * 豆包桥核心：连接 → 注入 → 快照 → 填写/提交 → 等回复。
@@ -123,9 +136,15 @@ declare class DoubaoBridge {
     private target;
     private config;
     private log;
+    private lastSent;
+    private lastUploads;
     private state;
     constructor(config: Config, log?: (message: string) => void);
     get status(): BridgeStatus;
+    /** 最近一次真正填进豆包输入框的完整文本，供诊断/测试使用。 */
+    get lastSentText(): string;
+    /** 最近一次成功塞进豆包 file input 的附件路径。 */
+    get lastUploadedFiles(): readonly string[];
     get connected(): boolean;
     /** 尝试连接并注入；已连接时直接返回当前状态。 */
     attach(port?: number): Promise<BridgeStatus>;
@@ -133,6 +152,10 @@ declare class DoubaoBridge {
     /** 拉一次页面快照并更新状态。 */
     refresh(): Promise<BridgeStatus>;
     probe(): Promise<ProbeResult>;
+    /** 读取豆包工作当前运行环境（本地电脑/云电脑）。 */
+    cloudStatus(): Promise<CloudStatus>;
+    /** 切到豆包工作 → 工作任务 → 云电脑。已经处于云电脑时直接返回。 */
+    ensureCloudRuntime(): Promise<CloudStatus>;
     /** 填写输入框；先走页面内 execCommand，失败再用 CDP Input.insertText。 */
     fill(text: string): Promise<{
         ok: boolean;
@@ -154,7 +177,21 @@ declare class DoubaoBridge {
         timeoutMs?: number;
         /** 每次抓到新的回复文本时回调，用于把豆包的流式输出转给 DSH。 */
         onUpdate?: (reply: string, streaming: boolean) => void;
+        /** DSH 取消信号。 */
+        signal?: AbortSignal;
     }): Promise<SendResult>;
+    /**
+     * 把本机绝对路径的附件塞进豆包页面的 file input。
+     *
+     * DSH 和豆包必须在同一台机器上（或路径在豆包机器上可见）；否则
+     * `DOM.setFileInputFiles` 会失败，适配器会退化为把路径写进提示词。
+     */
+    uploadFiles(paths: string[]): Promise<{
+        ok: boolean;
+        count: number;
+        error?: string;
+    }>;
+    private findFileInputNode;
     /** 提供端口诊断，不建立连接。 */
     diagnosePort(port?: number): Promise<{
         ok: boolean;
@@ -165,20 +202,30 @@ declare class DoubaoBridge {
 }
 
 /**
- * DSH 模型分支：把本机豆包当成一个普通 provider 注册进 `ctx.llm`。
+ * DSH 模型分支：把本机豆包注册成一个普通 provider。
  *
- * 模型选择器（含 dsh-composer-model-controls）读的是同一份 model catalog，
- * 因此这里不需要任何自定义客户端 UI：`providerInfo` + `listModels` 就足够
- * 让「豆包 / 本机豆包」出现在模型分支里。
+ * 豆包网页本身没有 function calling，也没有 system 角色。适配器在这里做三件事：
+ *   1. 把 DSH 原生 system prompt（含 working-directory/workspace）、完整历史、
+ *      工具 schema 和附件句柄投影成豆包可读的文本；
+ *   2. 把豆包的文本回复按 DSH 官方流协议转回 text / tool-call 分片；
+ *   3. 对 session-title 本地生成，对 compaction 直接把压缩 prompt 注入豆包会话。
  *
- * 豆包网页本身没有 function calling，这一支只做文本对话；工具调用请切回
- * 原生模型。每一轮只把 DSH 的最后一条用户文本发到豆包当前会话，回复按
- * 页面快照增量转成 text-delta。
+ * 工具执行仍由 DSH 的 tool 流水线完成，豆包侧只是“文本协议模拟 function calling”。
  */
 
+interface DoubaoAdapterOptions {
+    /** 把 DSH 的 image attachment 解析成豆包机器可读的绝对路径。 */
+    resolveImagePath?: (ref: Extract<ContentBlock, {
+        type: 'image';
+    }>['attachment']) => string | undefined;
+    /** 诊断日志。 */
+    log?: (message: string) => void;
+}
 declare class DoubaoAdapter extends LlmAdapter {
     private readonly bridge;
-    constructor(bridge: DoubaoBridge);
+    private readonly options;
+    private readonly states;
+    constructor(bridge: DoubaoBridge, options?: DoubaoAdapterOptions);
     providerInfo(provider: string): {
         id: string;
         name: string;
@@ -186,17 +233,25 @@ declare class DoubaoAdapter extends LlmAdapter {
     listModels(provider: string): Promise<readonly LlmModelInfo[]>;
     resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo>;
     stream(options: GenerateOptions): AsyncIterable<StreamChunk>;
+    private streamCompaction;
+    private streamConversation;
+    private prepareWire;
+    private startSend;
+    private sendWire;
+    private emitToolCalls;
 }
 
 /**
  * dsh-doubao-bridge —— 把本机豆包接成 DSH 的一个模型分支。
  *
- * 两个面：
- *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，模型选择器直接可选；
- *   2. 工具：doubao_status / attach / probe / history / send / doctor，
- *      给未选择豆包分支的 Agent 显式操作豆包用。
+ * 三个面：
+ *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，支持 DSH 官方
+ *      tool-call 流、附件、workspace/历史注入与 compaction；
+ *   2. 工具：status / attach / probe / history / send / cloud_status /
+ *      cloud_task / doctor；
+ *   3. 技能：注册 `doubao-cloud-computer`，让模型知道怎么用豆包云电脑。
  *
- * 不再挂独立面板，也不再注册客户端 bundle；模型选择本身由 DSH 原生
+ * 不挂独立面板，也不注册客户端 bundle；模型选择本身由 DSH 原生
  * model catalog 和 dsh-composer-model-controls 共用。
  */
 
@@ -205,4 +260,4 @@ declare const inject: string[];
 
 declare function apply(ctx: Context, config: Config): void;
 
-export { type BridgeStatus, Config, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, inject, name };
+export { type BridgeStatus, type CloudStatus, Config, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, inject, name };

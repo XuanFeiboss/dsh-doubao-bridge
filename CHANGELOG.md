@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 — 2026-12-06
+
+把 0.2 的边界项接进 DSH 官方接口。
+
+- 工具调用：读取 `options.tools`，把工具 schema 注入提示词；解析豆包的 `tool_calls` JSON，转成 DSH 官方 `tool-call` 流分片，工具由 DSH 执行
+- 工具结果：把 DSH 的 `tool` 消息作为增量发回豆包，支持多步工具调用
+- 附件：模型声明 `text + image`；解析 DSH image attachment 路径，通过 CDP `DOM.setFileInputFiles` 上传到豆包 file input
+- 文件：从 DSH file handle 的 `saved at "..."` 文本提取路径并上传
+- workspace/历史注入：每个会话首次请求注入完整 system prompt（含 working-directory/workspace）、工具清单和真实历史；后续只发增量
+- 页面切换/重新 attach 自动重新 bootstrap
+- `compaction`：不再报 `MODEL_UNSUPPORTED`，把压缩 prompt 直接注入豆包会话，返回摘要；`/compact` 已验证
+- 新增 runtime skill `doubao-cloud-computer`，随插件注册
+- 新增工具 `doubao_cloud_status`、`doubao_cloud_task`：切换豆包工作“工作任务 → 云电脑”并执行任务
+- `doubao_send` 增加 `files` 参数
+- `DoubaoBridge` 增加 `uploadFiles`、`cloudStatus`、`ensureCloudRuntime`
+- 图片/附件支持同机路径；上传失败降级为路径提示
+- 保留流式 `text-delta`；工具 JSON 开头时先缓冲，避免把 tool_calls 当文本流出
+- 新增 `test/cloud.mjs`；扩展 `test/adapter.mjs` 覆盖工具调用、历史注入、压缩、附件、流式
+- 仍未支持：`auto-review`、语音、多账号隔离、云电脑文件自动回写
+
 ## 0.2.0 — 2026-12-06
 
 改成 DSH 模型分支，不再单独开面板。

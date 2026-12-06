@@ -1,28 +1,32 @@
 /**
  * dsh-doubao-bridge —— 把本机豆包接成 DSH 的一个模型分支。
  *
- * 两个面：
- *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，模型选择器直接可选；
- *   2. 工具：doubao_status / attach / probe / history / send / doctor，
- *      给未选择豆包分支的 Agent 显式操作豆包用。
+ * 三个面：
+ *   1. 模型分支：`doubao / 本机豆包` 注册进 ctx.llm，支持 DSH 官方
+ *      tool-call 流、附件、workspace/历史注入与 compaction；
+ *   2. 工具：status / attach / probe / history / send / cloud_status /
+ *      cloud_task / doctor；
+ *   3. 技能：注册 `doubao-cloud-computer`，让模型知道怎么用豆包云电脑。
  *
- * 不再挂独立面板，也不再注册客户端 bundle；模型选择本身由 DSH 原生
+ * 不挂独立面板，也不注册客户端 bundle；模型选择本身由 DSH 原生
  * model catalog 和 dsh-composer-model-controls 共用。
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-skill'
 import { Config as ConfigSchema, type Config } from './config.js'
 import { DoubaoAdapter } from './adapter.js'
 import { DoubaoBridge } from './bridge/manager.js'
 import { createTools } from './tools.js'
+import { loadBundledSkill } from './skill.js'
 
 export const name = 'doubao-bridge'
-export const inject = ['tools', 'llm']
+export const inject = ['tools', 'llm', 'skills']
 export { ConfigSchema as Config }
 export { DoubaoAdapter } from './adapter.js'
 export { DoubaoBridge } from './bridge/manager.js'
-export type { BridgeStatus, DoubaoMessage, DoubaoSnapshot, SendResult, ProbeResult } from './bridge/types.js'
+export type { BridgeStatus, CloudStatus, DoubaoMessage, DoubaoSnapshot, SendResult, ProbeResult } from './bridge/types.js'
 
 export function apply(ctx: Context, config: Config): void {
   if (!config.enabled) {
@@ -35,11 +39,34 @@ export function apply(ctx: Context, config: Config): void {
     : () => { /* quiet */ }
   const bridge = new DoubaoBridge(config, log)
 
-  ctx.llm.registerAdapter(['doubao'], new DoubaoAdapter(bridge))
+  const attachments = ctx.get('attachments') as
+    | { imageHostPath: (ref: any) => string | undefined }
+    | undefined
+  const fs = ctx.get('fs') as { processPathFromHostPath?: (path: string) => string | undefined } | undefined
+  const resolveImagePath = (ref: any): string | undefined => {
+    try {
+      const host = attachments?.imageHostPath(ref)
+      if (host === undefined) return undefined
+      return fs?.processPathFromHostPath?.(host) ?? host
+    } catch {
+      return undefined
+    }
+  }
+
+  ctx.llm.registerAdapter(['doubao'], new DoubaoAdapter(bridge, { resolveImagePath, log }))
 
   for (const tool of createTools(bridge)) {
     ctx.tools.register(tool)
   }
+
+  const bundled = loadBundledSkill()
+  ctx.skills.register({
+    name: bundled.name,
+    description: bundled.description,
+    whenToUse: bundled.whenToUse,
+    source: 'bundled',
+    content: bundled.content,
+  })
 
   const poll = setInterval(() => {
     if (!bridge.connected) return

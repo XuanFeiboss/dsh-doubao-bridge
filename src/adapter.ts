@@ -1,15 +1,17 @@
 /**
- * DSH 模型分支：把本机豆包当成一个普通 provider 注册进 `ctx.llm`。
+ * DSH 模型分支：把本机豆包注册成一个普通 provider。
  *
- * 模型选择器（含 dsh-composer-model-controls）读的是同一份 model catalog，
- * 因此这里不需要任何自定义客户端 UI：`providerInfo` + `listModels` 就足够
- * 让「豆包 / 本机豆包」出现在模型分支里。
+ * 豆包网页本身没有 function calling，也没有 system 角色。适配器在这里做三件事：
+ *   1. 把 DSH 原生 system prompt（含 working-directory/workspace）、完整历史、
+ *      工具 schema 和附件句柄投影成豆包可读的文本；
+ *   2. 把豆包的文本回复按 DSH 官方流协议转回 text / tool-call 分片；
+ *   3. 对 session-title 本地生成，对 compaction 直接把压缩 prompt 注入豆包会话。
  *
- * 豆包网页本身没有 function calling，这一支只做文本对话；工具调用请切回
- * 原生模型。每一轮只把 DSH 的最后一条用户文本发到豆包当前会话，回复按
- * 页面快照增量转成 text-delta。
+ * 工具执行仍由 DSH 的 tool 流水线完成，豆包侧只是“文本协议模拟 function calling”。
  */
 
+import { randomUUID } from 'node:crypto'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   LlmAdapter,
   LlmError,
@@ -18,29 +20,39 @@ import {
   type LlmModelInfo,
   type LlmResolvedModelInfo,
   type StreamChunk,
+  type ToolCallId,
+  type ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { DoubaoBridge } from './bridge/manager.js'
+import {
+  attachmentPaths,
+  bootstrapPrompt,
+  compactionPrompt,
+  deltaPrompt,
+  fingerprint,
+  isFreshInput,
+  isRealUser,
+  latestRealUserText,
+  looksLikeToolStart,
+  newPromptState,
+  normalizeMessages,
+  parseToolOutput,
+  systemText,
+  toolProtocol,
+  type NormalizedMessage,
+  type ParsedToolOutput,
+  type PromptState,
+} from './prompt.js'
+import type { SendResult } from './bridge/types.js'
 
 const PROVIDER = 'doubao'
 const MODEL = 'doubao-web'
 
-const sleep = async (ms: number): Promise<void> => await new Promise((resolve) => setTimeout(resolve, ms))
-
-function latestUserText(messages: GenerateOptions['messages'], onlyRealUser = true): string {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (message === undefined || message.role !== 'user') continue
-    // DSH 会把时间/工作区等上下文以 user 角色注入；只取真正由用户发出的那一条。
-    const source = 'source' in message ? message.source : undefined
-    if (onlyRealUser && source !== undefined && source.kind !== 'user') continue
-    const text = message.content
-      .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
-      .map((block) => block.text)
-      .join('\n')
-      .trim()
-    if (text !== '') return text
-  }
-  return ''
+export interface DoubaoAdapterOptions {
+  /** 把 DSH 的 image attachment 解析成豆包机器可读的绝对路径。 */
+  resolveImagePath?: (ref: Extract<ContentBlock, { type: 'image' }>['attachment']) => string | undefined
+  /** 诊断日志。 */
+  log?: (message: string) => void
 }
 
 function estimateTokens(text: string): number {
@@ -64,7 +76,7 @@ function titleFromPrompt(prompt: string): string {
 }
 
 async function *titleStream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-  const title = titleFromPrompt(latestUserText(options.messages, false))
+  const title = titleFromPrompt(latestRealUserText(normalizeMessages(options.messages)))
   yield { type: 'block-start', index: 0, blockType: 'text' }
   yield { type: 'text-delta', index: 0, text: title }
   yield { type: 'block-end', index: 0, block: { type: 'text', text: title } }
@@ -73,7 +85,12 @@ async function *titleStream(options: GenerateOptions): AsyncIterable<StreamChunk
 }
 
 export class DoubaoAdapter extends LlmAdapter {
-  constructor(private readonly bridge: DoubaoBridge) {
+  private readonly states = new Map<string, PromptState>()
+
+  constructor(
+    private readonly bridge: DoubaoBridge,
+    private readonly options: DoubaoAdapterOptions = {},
+  ) {
     super()
   }
 
@@ -86,8 +103,8 @@ export class DoubaoAdapter extends LlmAdapter {
       provider,
       id: MODEL,
       name: '本机豆包',
-      description: 'CDP 桥接当前豆包会话；纯文本对话，不支持工具调用',
-      inputModalities: ['text'],
+      description: 'CDP 桥接当前豆包会话；支持 DSH 工具调用、附件、workspace 与历史注入',
+      inputModalities: ['text', 'image'],
       badge: { text: '本机', tone: 'info' },
     }]
   }
@@ -97,9 +114,13 @@ export class DoubaoAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model === MODEL ? '本机豆包' : model,
-      description: 'CDP 桥接当前豆包会话；纯文本对话，不支持工具调用',
-      inputModalities: ['text'],
-      context: { contextWindow: 32000 },
+      description: 'CDP 桥接当前豆包会话；支持 DSH 工具调用、附件、workspace 与历史注入',
+      inputModalities: ['text', 'image'],
+      context: { contextWindow: 64000 },
+      defaultMaxTokens: 8192,
+      // DSH 可能把变化后的 system prompt 追加到历史里；适配器会把所有
+      // system/developer 文本按顺序注入，因此声明 in-history 是安全的。
+      systemPromptUpdate: 'in-history',
     }
   }
 
@@ -112,74 +133,262 @@ export class DoubaoAdapter extends LlmAdapter {
       yield *titleStream(options)
       return
     }
-    if (options.purpose !== undefined) {
-      throw new LlmError(`豆包模型分支不支持 ${options.purpose} 辅助请求；请切回原生模型`, 'MODEL_UNSUPPORTED')
+
+    if (options.purpose === 'auto-review') {
+      throw new LlmError('豆包分支不代理 auto-review 安全审查；请使用原生模型或关闭 Auto 审查', 'MODEL_UNSUPPORTED')
     }
 
-    const text = latestUserText(options.messages)
-    if (text === '') {
-      throw new LlmError('豆包分支需要至少一条文本用户消息', 'INVALID_REQUEST')
+    if (options.purpose !== undefined && options.purpose !== 'compaction') {
+      throw new LlmError(`豆包模型分支不支持 ${options.purpose} 辅助请求；请切回原生模型`, 'MODEL_UNSUPPORTED')
     }
 
     const status = this.bridge.connected ? this.bridge.status : await this.bridge.attach()
     if (!status.connected) {
-      throw new LlmError(`豆包未连接：${status.lastError === '' ? '请先用调试端口启动豆包' : status.lastError}`, 'SERVER')
+      throw new LlmError(
+        `豆包未连接：${status.lastError === '' ? '请先用调试端口启动豆包' : status.lastError}`,
+        'SERVER',
+      )
     }
 
-    let emitted = ''
-    let final = ''
-    let failure: unknown
-    let done = false
-    const pending: string[] = []
+    const messages = normalizeMessages(options.messages)
+    const sessionKey = options.sessionId === undefined ? 'default' : String(options.sessionId)
+    const pageKey = `${this.bridge.status.pageUrl}|${String(this.bridge.status.attachedAt)}`
+    let state = this.states.get(sessionKey)
+    if (state === undefined || state.pageKey !== pageKey) {
+      state = newPromptState()
+      state.pageKey = pageKey
+      this.states.set(sessionKey, state)
+    }
 
-    const sending = this.bridge.send(text, {
-      wait: true,
-      onUpdate: (reply) => { pending.push(reply) },
-    }).then((result) => {
-      final = result.reply
-      if (!result.ok && result.reply === '') {
-        failure = new LlmError((result.error ?? '') === '' ? '豆包没有返回内容' : result.error!, 'SERVER')
-      }
-    }).catch((error: unknown) => {
-      failure = error
-    }).finally(() => {
-      done = true
-    })
+    if (options.purpose === 'compaction') {
+      yield *this.streamCompaction(messages, options, state)
+      return
+    }
 
+    yield *this.streamConversation(messages, options, state)
+  }
+
+  private async *streamCompaction(
+    messages: readonly NormalizedMessage[],
+    options: GenerateOptions,
+    state: PromptState,
+  ): AsyncIterable<StreamChunk> {
+    const prompt = compactionPrompt(messages, options.tools)
+    const reply = await this.sendWire(prompt, [], state, options, 'compaction')
+    if (reply === '') throw new LlmError('豆包没有返回压缩摘要', 'EMPTY_RESPONSE')
+    // 压缩结果已经作为新上下文写回 DSH；下一轮重新 bootstrap 一份压缩后的历史，
+    // 避免把旧的历史继续当成“已发送”增量。
+    state.bootstrapped = false
+    state.sentIds.clear()
+    state.systemFingerprint = ''
+    state.toolsFingerprint = ''
     yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: reply }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
+    yield { type: 'usage', usage: { inputTokens: estimateTokens(prompt), outputTokens: estimateTokens(reply) } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
 
-    while (!done || pending.length > 0) {
-      if (options.signal?.aborted === true) {
-        failure = new LlmError('豆包请求已取消', 'ABORTED')
-        break
-      }
-      if (pending.length === 0) {
-        await sleep(100)
+  private async *streamConversation(
+    messages: readonly NormalizedMessage[],
+    options: GenerateOptions,
+    state: PromptState,
+  ): AsyncIterable<StreamChunk> {
+    const tools = options.tools ?? []
+    const system = systemText(messages)
+    const bootstrap = !state.bootstrapped
+    const fresh = bootstrap
+      ? messages
+      : messages.filter((message) => !state.sentIds.has(message.id) && isFreshInput(message))
+    const lastUser = [...messages].reverse().find((message) => isRealUser(message) && message.content.length > 0)
+
+    let prompt: string
+    if (bootstrap) {
+      prompt = bootstrapPrompt(messages, tools)
+    } else if (fresh.length > 0) {
+      prompt = deltaPrompt(messages, fresh, system, state.systemFingerprint, tools)
+    } else {
+      // 只有 assistant 增量（例如从旧会话恢复）时，不再把历史重复发一遍；
+      // 用一条极短的继续指令让豆包接着当前页面上下文回答。
+      prompt = [
+        '[DSH_CONTINUATION]',
+        '没有新的用户文本或工具结果。请根据当前对话上下文继续；如果不需要继续，直接说明。',
+        toolProtocol(tools),
+      ].filter((part) => part !== '').join('\n')
+    }
+
+    const attachmentMessages = bootstrap
+      ? (lastUser === undefined ? [] : [lastUser])
+      : fresh.filter((message) => message.role === 'user')
+    const wire = await this.prepareWire(prompt, attachmentMessages, state, 'conversation')
+
+    const run = this.startSend(wire, options)
+    let mode: 'unknown' | 'text' | 'tool' = 'unknown'
+    let emitted = ''
+    let textStarted = false
+
+    while (!run.done() || run.queue.length > 0) {
+      if (options.signal?.aborted) throw new LlmError('请求已取消', 'ABORTED')
+      if (run.queue.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 80))
         continue
       }
-      const reply = pending.shift()!
-      if (reply.length > emitted.length) {
-        const delta = reply.slice(emitted.length)
-        emitted = reply
-        yield { type: 'text-delta', index: 0, text: delta }
+      const snapshot = run.queue.shift()
+      if (snapshot === undefined || snapshot.length <= emitted.length) continue
+      if (mode === 'unknown') {
+        // 工具协议要求“只输出 JSON”。以 JSON/代码块/XML 开头时先整段缓冲，
+        // 避免把 tool_calls 当成普通文本流出去；否则照常流式输出。
+        mode = tools.length > 0 && looksLikeToolStart(snapshot) ? 'tool' : 'text'
+      }
+      if (mode === 'text') {
+        if (!textStarted) {
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+          textStarted = true
+        }
+        const delta = snapshot.slice(emitted.length)
+        emitted = snapshot
+        if (delta !== '') yield { type: 'text-delta', index: 0, text: delta }
+      } else {
+        emitted = snapshot
       }
     }
 
-    if (failure === undefined) await sending
-    if (options.signal?.aborted === true) {
-      throw new LlmError('豆包请求已取消', 'ABORTED')
+    const result = await run.final
+    if (!result.ok && result.reply === '') {
+      throw new LlmError((result.error ?? '') === '' ? '豆包没有返回内容' : result.error!, 'SERVER')
     }
-    if (failure !== undefined) throw failure
-    if (final.length > emitted.length) {
-      yield { type: 'text-delta', index: 0, text: final.slice(emitted.length) }
-      emitted = final
-    }
-    if (emitted === '') {
-      throw new LlmError('豆包没有返回内容', 'EMPTY_RESPONSE')
+    const reply = result.reply
+    if (reply === '') throw new LlmError('豆包没有返回内容', 'EMPTY_RESPONSE')
+
+    if (mode !== 'tool') {
+      if (!textStarted) {
+        // 没有收到任何增量但最终有文本（页面快照极端情况下会这样）。
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        textStarted = true
+      }
+      if (reply.length > emitted.length) {
+        yield { type: 'text-delta', index: 0, text: reply.slice(emitted.length) }
+      }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
     }
 
-    yield { type: 'block-end', index: 0, block: { type: 'text', text: emitted } }
-    yield { type: 'usage', usage: { inputTokens: estimateTokens(text), outputTokens: estimateTokens(emitted) } }
+    if (bootstrap) {
+      for (const message of messages) state.sentIds.add(message.id)
+      state.bootstrapped = true
+    } else {
+      for (const message of messages) {
+        if (!state.sentIds.has(message.id) && !isFreshInput(message)) state.sentIds.add(message.id)
+      }
+      for (const message of fresh) state.sentIds.add(message.id)
+    }
+    state.systemFingerprint = fingerprint(system)
+    state.toolsFingerprint = fingerprint(tools.map((tool) => `${tool.name}:${tool.description}`).join('\n'))
+
+    const parsed = parseToolOutput(reply, tools)
+    if (parsed !== null && parsed.calls.length > 0) {
+      yield *this.emitToolCalls(parsed, reply, wire, mode === 'text')
+      return
+    }
+    if (mode === 'tool') {
+      // 开头像 JSON 但最终不是合法 tool_calls：按普通文本补发。
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: reply }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
+    }
+    yield { type: 'usage', usage: { inputTokens: estimateTokens(wire), outputTokens: estimateTokens(reply) } }
     yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  private async prepareWire(
+    prompt: string,
+    attachmentMessages: readonly NormalizedMessage[],
+    state: PromptState,
+    kind: string,
+  ): Promise<string> {
+    const notes: string[] = []
+    const paths: string[] = []
+    for (const message of attachmentMessages) {
+      const collected = attachmentPaths(message, this.options.resolveImagePath)
+      paths.push(...collected.paths)
+      notes.push(...collected.notes)
+    }
+
+    const uniquePaths = [...new Set(paths)].filter((path) => !state.uploadedPaths.has(path)).slice(0, 8)
+    if (uniquePaths.length > 0) {
+      const uploaded = await this.bridge.uploadFiles(uniquePaths)
+      if (uploaded.ok) {
+        for (const path of uniquePaths) state.uploadedPaths.add(path)
+      } else {
+        notes.push(`[附件上传失败：${uploaded.error ?? '未知错误'}]`)
+      }
+    }
+
+    const wire = notes.length === 0
+      ? prompt
+      : `${prompt}\n\n[DSH_ATTACHMENTS]\n${notes.join('\n')}`
+    this.options.log?.(`[doubao-adapter] ${kind} prompt ${String(wire.length)} chars, ${String(uniquePaths.length)} attachments`)
+    return wire
+  }
+
+  private startSend(wire: string, options: GenerateOptions): {
+    queue: string[]
+    final: Promise<SendResult>
+    done: () => boolean
+  } {
+    const queue: string[] = []
+    let done = false
+    const final = this.bridge.send(wire, {
+      wait: true,
+      onUpdate: (reply) => { queue.push(reply) },
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    }).finally(() => { done = true })
+    return { queue, final, done: () => done }
+  }
+
+  private async sendWire(
+    prompt: string,
+    attachmentMessages: readonly NormalizedMessage[],
+    state: PromptState,
+    options: GenerateOptions,
+    kind: string,
+  ): Promise<string> {
+    const wire = await this.prepareWire(prompt, attachmentMessages, state, kind)
+    const result = await this.startSend(wire, options).final
+    if (!result.ok && result.reply === '') {
+      throw new LlmError((result.error ?? '') === '' ? '豆包没有返回内容' : result.error!, 'SERVER')
+    }
+    if (result.reply === '') throw new LlmError('豆包没有返回内容', 'EMPTY_RESPONSE')
+    return result.reply
+  }
+
+  private async *emitToolCalls(
+    parsed: ParsedToolOutput,
+    reply: string,
+    prompt: string,
+    textAlreadyEmitted: boolean,
+  ): AsyncIterable<StreamChunk> {
+    let index = textAlreadyEmitted ? 1 : 0
+    if (!textAlreadyEmitted && parsed.prefix !== '') {
+      yield { type: 'block-start', index, blockType: 'text' }
+      yield { type: 'text-delta', index, text: parsed.prefix }
+      yield { type: 'block-end', index, block: { type: 'text', text: parsed.prefix } }
+      index += 1
+    }
+    for (const call of parsed.calls) {
+      const id = brandString<ToolCallId>(`doubao-${randomUUID()}`)
+      yield { type: 'block-start', index, blockType: 'tool-call' }
+      yield { type: 'tool-call-delta', index, id, name: call.name, argumentsDelta: call.arguments }
+      yield {
+        type: 'block-end',
+        index,
+        block: { type: 'tool-call', id, name: call.name, arguments: call.arguments },
+      }
+      index += 1
+    }
+    yield {
+      type: 'usage',
+      usage: { inputTokens: estimateTokens(prompt), outputTokens: estimateTokens(reply) },
+    }
+    yield { type: 'finish', reason: { kind: 'tool-calls' } }
   }
 }

@@ -9,36 +9,45 @@
 └── 本机豆包   [本机]
 ```
 
-选中它，之后在 DSH 输入框里正常对话即可：DSH 把当前轮真实用户消息发到豆包当前会话，豆包的回复再流式回到 DSH。
+选中它，之后在 DSH 输入框里正常对话：DSH 把原生 system prompt（含 workspace）、对话历史、工具 schema 和附件投影给豆包，豆包的回复再按 DSH 官方流协议回到 DSH。
 
 - 宿主：DSH 0.2.x（`web` profile），Node 22.19+ / 24+
 - 豆包侧：Windows 桌面客户端（内置 Chromium），或 Chromium 内核的豆包网页版
 - 连接方式：Chrome DevTools Protocol（CDP）注入渲染进程，不依赖截图/OCR
 - 兼容：走 DSH 原生 model catalog；原生模型选择器和读 `ctx.modelDirectories` 的 `dsh-composer-model-controls` 都会看到这个分支
 
+## 0.3.0 新增
+
+- **工具调用**：接 DSH 官方 `tool-call` 流。豆包没有原生 function calling，适配器把工具 schema 注入提示词，模型按约定输出 `tool_calls` JSON，适配器再转成 DSH 的 `tool-call` 分片；工具执行仍由 DSH 完成。
+- **附件**：模型声明 `text + image`；DSH 的 image attachment 会被解析成路径并通过 CDP 塞进豆包页面 `input[type=file]`。DSH 的 file handle 文本也会自动提取 `saved at "..."` 路径并上传。
+- **原生 workspace/历史注入**：每个 DSH 会话第一次请求注入完整 system prompt、工具清单和真实历史；后续只发增量，不重复历史。
+- **自动压缩**：`purpose: "compaction"` 不再报不支持，而是把压缩 prompt 直接注入豆包当前会话，返回摘要给 DSH。`/compact` 已验证可用。
+- **豆包云电脑 Skill**：内置 `doubao-cloud-computer` 技能，并注册 `doubao_cloud_status` / `doubao_cloud_task` 工具，可切到豆包工作的“工作任务 → 云电脑”执行任务。
+
 ## 它是什么
 
 - 一个标准 `LlmAdapter`：`providerInfo` 返回 `豆包`，`listModels` 返回 `本机豆包`
 - 一个模型分支：注册进 `ctx.llm`，由 DSH 的模型控件切换，不注册任何客户端 bundle
-- 一个文本桥：只把真实用户消息发到豆包，把回复按增量转成 DSH 的 `text-delta`
+- 一个桥：把 DSH 的请求投影成豆包可读文本，把豆包回复投影回 DSH 的 text / tool-call 流
 
 ## 它不是什么
 
 - 不是独立侧边面板，也没有「豆包」胶囊按钮
 - 不是扫 V8 堆。豆包内置 Chromium 147，直接扫内存会被压缩指针/JIT/版本漂移拖垮
-- 不支持 function calling。豆包网页没有工具调用协议；需要工具时切回原生模型
-- 不会把 DSH 的 `time-context`、`skill-catalog` 等注入上下文发到豆包；会话标题也在本地生成，不污染豆包会话
+- 工具调用不是豆包原生能力，是 DSH 官方接口 + 豆包侧文本协议模拟。豆包如果没按 JSON 协议输出，工具就不会执行
+- 不代理 DSH 的 `auto-review` 安全审查；需要 Auto 审查时请切回原生模型
+- 不把 `time-context` 这类注入上下文当用户消息发给豆包；会话标题也在本地生成
 
 ## 安装
 
 ```powershell
-dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.2.0.tgz"
+dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.3.0.tgz"
 ```
 
 或直接从 GitHub 安装：
 
 ```powershell
-dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.2.0"
+dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.3.0"
 ```
 
 装完**完全退出 DSH**（托盘也退），再启动。
@@ -71,11 +80,61 @@ powershell -ExecutionPolicy Bypass -File .\scripts\launch-doubao-debug.ps1 -Port
 行为说明：
 
 - 豆包当前打开的对话就是上下文；在豆包里切换对话，DSH 这边下一轮也会跟着切
-- DSH 切换到豆包之前的历史不会回放给豆包；豆包只看到选中之后你发的消息
-- 每轮只发送最后一条 `source.kind === "user"` 的真实用户消息
-- 会话标题在本地从首条用户消息生成，不会占用豆包一次请求
-- 长对话触发 DSH 自动压缩（`purpose: "compaction"`）时，豆包分支会明确报不支持；建议新建会话或切回原生模型
-- 工具调用、附件、语音、多账号隔离都不支持
+- 每个 DSH 会话第一次请求会把 DSH 的 system prompt、workspace、历史和工具清单注入豆包；之后只发新消息/工具结果
+- 页面切换或重新 attach 后会自动重新 bootstrap，避免把旧状态当成“已发送”
+- 会话标题在本地生成，不占用豆包请求
+- 手动 `/compact` 或长对话自动压缩会直接在豆包会话里插入压缩 prompt；豆包页面会看到这段请求，这是预期行为
+
+## 工具调用怎么工作
+
+DSH 每轮把 `options.tools` 交给适配器，适配器在提示词末尾附上：
+
+```
+## DSH 工具协议
+{"tool_calls":[{"name":"工具名","arguments":{...}}]}
+```
+
+豆包只输出这个 JSON 时，适配器解析成：
+
+- `block-start` + `tool-call-delta` + `block-end`（DSH 官方 tool-call 分片）
+- `finish: { kind: "tool-calls" }`
+
+DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果作为增量发给豆包，豆包继续输出最终回答。
+
+注意：
+
+- 豆包可能不严格遵守 JSON 协议，尤其是长上下文或复杂工具。必要时重试或切回原生模型
+- 工具调用会让豆包页面出现工具结果文本，属于桥接行为
+- 首轮连接可能等豆包页面/输入框就绪；连接建立后后续会快很多
+
+## 附件
+
+- 图片：DSH image content block → `ctx.attachments` 路径 → CDP `DOM.setFileInputFiles` → 豆包 file input
+- 文件：DSH 会把 file block 投影成带 `saved at "..."` 的 handle 文本，适配器提取路径后同样上传
+- DSH 和豆包必须在同一台机器，或路径在豆包机器上可见；否则上传失败，适配器会退化为把路径写进提示词
+- 豆包页面没有 `input[type=file]` 时，会尝试点“上传/附件/+/图片”按钮后再找；仍失败会明确报错
+- 附件上限为每次最多 8 个新路径；已上传过的路径不会重复上传
+
+## 豆包云电脑 Skill
+
+插件启动时会注册 runtime skill `doubao-cloud-computer`，并注册两个工具：
+
+- `doubao_cloud_status`：查看当前是本地电脑、云电脑还是未识别
+- `doubao_cloud_task({ text, files?, wait?, timeoutMs? })`：切到“工作任务 → 云电脑”，上传可选附件，发送任务并等待回复
+
+适用：
+
+- 用户明确要求用豆包云电脑
+- 长时间、可无人值守的云端任务
+- 不需要读取 DSH 本地工作区的任务
+
+不适用：
+
+- 需要读 DSH 工作区/本机文件（云电脑是隔离沙箱）
+- 需要把云电脑文件直接写回本地
+- 普通聊天
+
+云电脑入口依赖豆包工作客户端版本；找不到“工作任务/云电脑”时，工具会返回明确错误，不会假装切换成功。
 
 ## 配置
 
@@ -107,13 +166,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\launch-doubao-debug.ps1 -Port
 
 ## 工具
 
-模型分支之外，插件仍注册 6 个工具，给没选豆包分支的 Agent 显式操作豆包：
+模型分支之外，插件注册 8 个工具，给没选豆包分支的 Agent 显式操作豆包：
 
 - `doubao_status`：连接状态、页面、消息条数、最近错误
 - `doubao_attach({ port?, launch? })`：连接；Windows 下 `launch=true` 可在豆包未运行时带调试端口启动
 - `doubao_probe`：DOM 探测，改版校准用
 - `doubao_history({ limit? })`：读最近消息
-- `doubao_send({ text, wait?, timeoutMs? })`：发消息并等回复
+- `doubao_send({ text, wait?, timeoutMs?, files? })`：发消息并等回复，可先上传附件
+- `doubao_cloud_status`：查看本地电脑/云电脑
+- `doubao_cloud_task({ text, files?, wait?, timeoutMs? })`：切云电脑并发任务
 - `doubao_doctor({ port? })`：进程、安装路径、端口、target 诊断
 
 ## 为什么是 CDP 注入，不是扫内存
@@ -127,27 +188,31 @@ powershell -ExecutionPolicy Bypass -File .\scripts\launch-doubao-debug.ps1 -Port
 ## 安全与边界
 
 - CDP 端口只应开在 loopback；不要把 9333 暴露到局域网
-- 插件不读取豆包账号密码、不上传对话；消息只存在 DSH 进程和豆包页面 DOM 里
-- `doubao_send` 会真实操作豆包窗口并发送内容，调用前请确认文本
-- 豆包分支是文本对话，不要用它跑依赖工具调用的任务
-- 不支持：多账号隔离、附件上传、语音、豆包内部路由跳转后的历史回填
+- 插件不读取豆包账号密码、不上传对话到外部；消息只存在 DSH 进程和豆包页面 DOM 里
+- 工具调用和附件会把 DSH 的 system prompt、历史、工具 schema、文件路径交给本机豆包；不要在不信任的豆包环境里使用
+- `doubao_send` / `doubao_cloud_task` 会真实操作豆包窗口并发送内容，调用前请确认文本
+- 不支持：豆包原生 function calling、语音、多账号隔离、云电脑文件自动回写
+- `auto-review` 辅助请求仍不支持；长会话建议用 `/compact` 或新建会话
 
 ## 已验证
 
 - DSH 模型选择器出现 `豆包 → 本机豆包`，与原生 model catalog 正常合并
-- 选中该分支后发送“模型分支测试三”，豆包假页面回复被流式写回 DSH，回合正常完成
-- 会话标题在本地生成，未发到豆包
-- DSH 的 `time-context` 注入被过滤，不会当成用户消息发出去
-- 假豆包页面 + 真 Chromium + CDP：attach、发送、流式回复、连续两轮，全部通过
-- 真实豆包网页版：输入框 `.tiptap.ProseMirror`、填写、发送按钮 `#flow-end-msg-send`、用户消息抽取通过
-- 未验证：Windows 桌面客户端实机。桌面端和网页版共用 Chromium DOM，差异主要在启动参数和安装路径
+- 真实 DSH UI：豆包发起 `bash` 工具调用 → DSH 执行 → 工具结果回传 → 最终回复 `工具执行结果：dsh-tool-ok`
+- 真实 DSH UI：`/compact` 成功，报告 `Compacted 4 history items (~757 tokens)`
+- 首次注入包含 `Working directory: /tmp/dsh-work`、历史回复；第二轮只发增量
+- 真实 DSH UI：上传图片后，附件路径进入提示词并通过 `DOM.setFileInputFiles` 进入豆包 file input（假页面记录到上传文件）
+- 假豆包工作页：`工作任务 → 云电脑` 切换、状态读取、发送、回复全部通过
+- 长回复保持多段 `text-delta`（测试 8 段）
+- 未验证：Windows 桌面客户端实机。当前验证环境是 Linux 云主机 + Chromium 假豆包页面；桌面端和网页版共用 Chromium DOM，差异主要在启动参数和安装路径
 
 ## 开发
 
 ```bash
 npm install
 npm run build
-node test/adapter.mjs       # 模型分支流式桥
+npm run typecheck
+node test/adapter.mjs       # 模型分支、工具调用、历史注入、压缩、附件、流式
 node test/integration.mjs   # 真 Chromium + CDP + 假豆包页面
+node test/cloud.mjs         # 工作任务 → 云电脑切换
 node test/real-probe.mjs    # 真实豆包网页版选择器自检（需要外网）
 ```

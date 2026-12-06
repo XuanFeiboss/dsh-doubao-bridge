@@ -7,7 +7,7 @@
 
 import { buildBridgeScript } from './injected.js'
 import { CdpClient, cdpVersion, listCdpTargets, pickDoubaoTarget, type CdpTarget } from './cdp.js'
-import type { BridgeStatus, DoubaoMessage, DoubaoSnapshot, ProbeResult, SendResult } from './types.js'
+import type { BridgeStatus, CloudStatus, DoubaoMessage, DoubaoSnapshot, ProbeResult, SendResult } from './types.js'
 import type { Config } from '../config.js'
 
 interface RawSnapshot {
@@ -27,6 +27,8 @@ export class DoubaoBridge {
   private target: CdpTarget | null = null
   private config: Config
   private log: (message: string) => void
+  private lastSent = ''
+  private lastUploads: string[] = []
 
   private state: BridgeStatus = {
     connected: false,
@@ -50,6 +52,16 @@ export class DoubaoBridge {
 
   get status(): BridgeStatus {
     return { ...this.state, messages: [...this.state.messages] }
+  }
+
+  /** 最近一次真正填进豆包输入框的完整文本，供诊断/测试使用。 */
+  get lastSentText(): string {
+    return this.lastSent
+  }
+
+  /** 最近一次成功塞进豆包 file input 的附件路径。 */
+  get lastUploadedFiles(): readonly string[] {
+    return [...this.lastUploads]
   }
 
   get connected(): boolean {
@@ -197,6 +209,36 @@ export class DoubaoBridge {
     }
   }
 
+  /** 读取豆包工作当前运行环境（本地电脑/云电脑）。 */
+  async cloudStatus(): Promise<CloudStatus> {
+    if (!this.connected) {
+      const status = await this.attach()
+      if (!status.connected) return { ok: false, mode: 'unknown', inputReady: false, sendReady: false, url: '', title: '', body: '', error: status.lastError }
+    }
+    try {
+      return await this.cdp!.evaluate<CloudStatus>('window.__DSH_DOUBAO__.cloudStatus()')
+    } catch (error) {
+      return { ok: false, mode: 'unknown', inputReady: false, sendReady: false, url: '', title: '', body: '', error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** 切到豆包工作 → 工作任务 → 云电脑。已经处于云电脑时直接返回。 */
+  async ensureCloudRuntime(): Promise<CloudStatus> {
+    if (!this.connected) {
+      const status = await this.attach()
+      if (!status.connected) return { ok: false, mode: 'unknown', inputReady: false, sendReady: false, url: '', title: '', body: '', error: status.lastError }
+    }
+    try {
+      const result = await this.cdp!.evaluate<CloudStatus>('window.__DSH_DOUBAO__.ensureCloudRuntime()')
+      if (result.mode !== 'cloud') {
+        return { ...result, ok: false, error: result.error ?? '没有找到云电脑入口；请确认豆包工作已登录并打开“工作任务”' }
+      }
+      return result
+    } catch (error) {
+      return { ok: false, mode: 'unknown', inputReady: false, sendReady: false, url: '', title: '', body: '', error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   /** 填写输入框；先走页面内 execCommand，失败再用 CDP Input.insertText。 */
   async fill(text: string): Promise<{ ok: boolean; method: string; error?: string }> {
     if (this.cdp === null) return { ok: false, method: 'none', error: '未连接豆包页面' }
@@ -240,6 +282,8 @@ export class DoubaoBridge {
       timeoutMs?: number
       /** 每次抓到新的回复文本时回调，用于把豆包的流式输出转给 DSH。 */
       onUpdate?: (reply: string, streaming: boolean) => void
+      /** DSH 取消信号。 */
+      signal?: AbortSignal
     } = {},
   ): Promise<SendResult> {
     const wait = options.wait !== false
@@ -252,10 +296,12 @@ export class DoubaoBridge {
     }
 
     const before = await this.refresh()
+    if (options.signal?.aborted === true) return { ok: false, sent: false, reply: '', waitedMs: 0, error: '请求已取消' }
     const baseline = before.messages.length
 
     const filled = await this.fill(text)
     if (!filled.ok) return { ok: false, sent: false, reply: '', waitedMs: 0, error: filled.error ?? '填写失败' }
+    this.lastSent = text
     await new Promise((resolve) => setTimeout(resolve, 120))
     const submitted = await this.submit()
     if (!submitted.ok) return { ok: false, sent: false, reply: '', waitedMs: 0, error: submitted.error ?? '发送失败' }
@@ -268,6 +314,10 @@ export class DoubaoBridge {
     let sawNew = false
 
     while (Date.now() - started < timeoutMs) {
+      if (options.signal?.aborted) {
+        options.onUpdate?.(lastText, false)
+        return { ok: false, sent: true, reply: lastText, waitedMs: Date.now() - started, via: submitted.via, error: '请求已取消' }
+      }
       await new Promise((resolve) => setTimeout(resolve, 700))
       const snapshot = await this.refresh()
       if (!snapshot.connected) break
@@ -297,6 +347,75 @@ export class DoubaoBridge {
       waitedMs: Date.now() - started,
       via: submitted.via,
       error: sawNew ? '等待回复超时，已返回当前最后一段内容' : '等待回复超时，没有检测到新的回复',
+    }
+  }
+
+  /**
+   * 把本机绝对路径的附件塞进豆包页面的 file input。
+   *
+   * DSH 和豆包必须在同一台机器上（或路径在豆包机器上可见）；否则
+   * `DOM.setFileInputFiles` 会失败，适配器会退化为把路径写进提示词。
+   */
+  async uploadFiles(paths: string[]): Promise<{ ok: boolean; count: number; error?: string }> {
+    if (paths.length === 0) return { ok: true, count: 0 }
+    if (!this.connected) {
+      const status = await this.attach()
+      if (!status.connected) return { ok: false, count: 0, error: status.lastError }
+    }
+    try {
+      await this.cdp!.send('DOM.enable')
+      let nodeId = await this.findFileInputNode()
+      if (nodeId === 0) {
+        // 豆包的上传入口有时是“+”按钮，点开后才挂载 file input。
+        await this.cdp!.evaluate<boolean>(`(() => {
+          const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"]'));
+          const hit = nodes.find((node) => {
+            const el = node;
+            const text = String(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+            const rect = el.getBoundingClientRect();
+            return rect.width > 1 && rect.height > 1 && /上传|附件|文件|图片|plus|upload|attach/i.test(text);
+          });
+          if (hit) { hit.click(); return true; }
+          return false;
+        })()`).catch(() => false)
+        await new Promise((resolve) => setTimeout(resolve, 800))
+        nodeId = await this.findFileInputNode()
+      }
+      if (nodeId === 0) return { ok: false, count: 0, error: '豆包页面没有找到 input[type=file]；可能是客户端不支持上传或需要先点“+”' }
+      try {
+        await this.cdp!.send('DOM.setFileInputFiles', { files: paths, nodeId })
+      } catch (error) {
+        // 单文件 input 一次塞多个可能被拒绝，退化为逐个设置。
+        let count = 0
+        for (const path of paths) {
+          await this.cdp!.send('DOM.setFileInputFiles', { files: [path], nodeId })
+          count += 1
+          await new Promise((resolve) => setTimeout(resolve, 250))
+        }
+        await new Promise((resolve) => setTimeout(resolve, 800))
+        return { ok: count > 0, count, ...(count === 0 ? { error: error instanceof Error ? error.message : String(error) } : {}) }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      this.lastUploads = [...paths]
+      return { ok: true, count: paths.length }
+    } catch (error) {
+      return { ok: false, count: 0, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  private async findFileInputNode(): Promise<number> {
+    if (this.cdp === null) return 0
+    try {
+      const doc = await this.cdp.send<{ root?: { nodeId?: number } }>('DOM.getDocument', { depth: -1, pierce: true })
+      const rootId = doc.root?.nodeId
+      if (rootId === undefined) return 0
+      const found = await this.cdp.send<{ nodeId?: number }>('DOM.querySelector', {
+        nodeId: rootId,
+        selector: 'input[type="file"]',
+      })
+      return found.nodeId ?? 0
+    } catch {
+      return 0
     }
   }
 

@@ -219,6 +219,7 @@ export function createTools(bridge: DoubaoBridge) {
         text: { type: 'string', description: '要发送到豆包的完整文本', required: true },
         wait: { type: 'boolean', description: '是否等待回复，默认 true' },
         timeoutMs: { type: 'number', description: '等待回复超时（毫秒），默认 120000' },
+        files: { type: 'array', items: { type: 'string' }, description: '可选的本机绝对路径附件，发送前先上传到豆包' },
       },
       output: {
         schema: {
@@ -247,10 +248,116 @@ export function createTools(bridge: DoubaoBridge) {
         return { card: 'generic', title: `📨 发送到豆包${preview === '' ? '' : `：${preview}`}` }
       },
       async execute(args) {
-        const input = args as { text?: string; wait?: boolean; timeoutMs?: number }
+        const input = args as { text?: string; wait?: boolean; timeoutMs?: number; files?: string[] }
         const content = (input.text ?? '').trim()
         if (content === '') return { ok: false, sent: false, reply: '', waitedMs: 0, error: 'text 为空' }
+        if (Array.isArray(input.files) && input.files.length > 0) {
+          const uploaded = await bridge.uploadFiles(input.files)
+          if (!uploaded.ok) {
+            return { ok: false, sent: false, reply: '', waitedMs: 0, error: `附件上传失败：${uploaded.error ?? '未知错误'}` }
+          }
+        }
         return await bridge.send(content, { wait: input.wait, timeoutMs: input.timeoutMs })
+      },
+    }) as any),
+
+    defineTool(({
+      name: 'doubao_cloud_status',
+      description: '查看豆包工作当前运行环境：本地电脑、云电脑，或无法识别。只读，不会切换。',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            ok: { type: 'boolean' },
+            mode: { type: 'string' },
+            runtimeText: { type: 'string' },
+            inputReady: { type: 'boolean' },
+            error: { type: 'string' },
+          },
+        },
+        render: (_args, value): ContentBlock[] => {
+          const result = value as { ok?: boolean; mode?: string; runtimeText?: string; inputReady?: boolean; url?: string; title?: string; error?: string }
+          if (result.ok !== true) return text(`读取云电脑状态失败：${result.error ?? '未知错误'}`)
+          const mode = result.mode === 'cloud' ? '云电脑' : result.mode === 'local' ? '本地电脑' : '未识别'
+          return text([
+            `运行环境：${mode}${result.runtimeText === undefined ? '' : `（${result.runtimeText}）`}`,
+            `输入框：${result.inputReady === true ? '可用' : '未找到'}`,
+            `页面：${result.title ?? ''} ${result.url ?? ''}`,
+          ].join('\n'))
+        },
+      },
+      presentCall: () => ({ card: 'generic', title: '☁️ 查看豆包运行环境' }),
+      async execute() {
+        return await bridge.cloudStatus()
+      },
+    }) as any),
+
+    defineTool(({
+      name: 'doubao_cloud_task',
+      description: '把豆包工作切到“工作任务 → 云电脑”，发送一个完整的云端任务并等待回复。适合豆包云电脑沙箱；不能读 DSH 本地工作区，依赖本机文件时先用 files 上传。',
+      parameters: {
+        text: { type: 'string', description: '完整、自包含的云电脑任务描述', required: true },
+        files: { type: 'array', items: { type: 'string' }, description: '可选的本机绝对路径附件，发送前先上传' },
+        wait: { type: 'boolean', description: '是否等待回复，默认 true' },
+        timeoutMs: { type: 'number', description: '等待回复超时（毫秒），默认 120000' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            ok: { type: 'boolean' },
+            mode: { type: 'string' },
+            sent: { type: 'boolean' },
+            reply: { type: 'string' },
+            error: { type: 'string' },
+          },
+        },
+        render: (_args, value): ContentBlock[] => {
+          const result = value as { ok?: boolean; mode?: string; sent?: boolean; reply?: string; waitedMs?: number; error?: string; upload?: string }
+          if (result.sent !== true) return text(`云电脑任务发送失败：${result.error ?? '未知错误'}`)
+          const lines = [
+            `运行环境：${result.mode === 'cloud' ? '云电脑' : result.mode ?? '未知'}`,
+            `已发送，等待 ${String(Math.round((result.waitedMs ?? 0) / 1000))} 秒。`,
+          ]
+          if (result.upload !== undefined && result.upload !== '') lines.push(result.upload)
+          if (result.reply !== undefined && result.reply !== '') lines.push('', '豆包回复：', result.reply)
+          if (result.ok !== true && result.error !== undefined) lines.push('', `注意：${result.error}`)
+          return text(lines.join('\n'))
+        },
+      },
+      presentCall: (args) => {
+        const input = args as { text?: string }
+        const preview = (input.text ?? '').slice(0, 50)
+        return { card: 'generic', title: `☁️ 豆包云电脑${preview === '' ? '' : `：${preview}`}` }
+      },
+      async execute(args) {
+        const input = args as { text?: string; files?: string[]; wait?: boolean; timeoutMs?: number }
+        const content = (input.text ?? '').trim()
+        if (content === '') return { ok: false, mode: 'unknown', sent: false, reply: '', waitedMs: 0, error: 'text 为空' }
+        const status = await bridge.ensureCloudRuntime()
+        if (status.ok !== true || status.mode !== 'cloud') {
+          return {
+            ok: false,
+            mode: status.mode,
+            sent: false,
+            reply: '',
+            waitedMs: 0,
+            error: status.error ?? '没有找到云电脑入口',
+          }
+        }
+        let upload = ''
+        if (Array.isArray(input.files) && input.files.length > 0) {
+          const uploaded = await bridge.uploadFiles(input.files)
+          if (!uploaded.ok) {
+            return { ok: false, mode: status.mode, sent: false, reply: '', waitedMs: 0, error: `附件上传失败：${uploaded.error ?? '未知错误'}` }
+          }
+          upload = `已上传 ${String(uploaded.count)} 个附件。`
+        }
+        const result = await bridge.send(content, { wait: input.wait, timeoutMs: input.timeoutMs })
+        return { ...result, mode: status.mode, upload }
       },
     }) as any),
 

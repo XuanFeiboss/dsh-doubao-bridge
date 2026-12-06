@@ -17,6 +17,7 @@
     .bar { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
     .tiptap { flex: 1; min-height: 40px; border: 1px solid #d5d8e2; border-radius: 8px; padding: 8px; background: #fff; }
     #flow-end-msg-send { height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: #2b5cff; color: #fff; }
+    #upload { display: none; }
   </style>
 </head>
 <body>
@@ -27,12 +28,21 @@
     <div class="bar">
       <div class="tiptap ProseMirror" contenteditable="true"><p><br></p></div>
       <button id="flow-end-msg-send" aria-label="发送">发送</button>
+      <input id="upload" type="file" multiple />
     </div>
   </div>
   <script>
     const chat = document.getElementById('chat')
     const editor = document.querySelector('.ProseMirror')
     const send = document.getElementById('flow-end-msg-send')
+    const upload = document.getElementById('upload')
+
+    window.__DSH_INPUTS__ = []
+    window.__DSH_UPLOADED__ = []
+
+    upload.addEventListener('change', () => {
+      for (const file of upload.files) window.__DSH_UPLOADED__.push(file.name)
+    })
 
     function add(role, text) {
       const row = document.createElement('div')
@@ -45,22 +55,60 @@
       return content
     }
 
-    send.addEventListener('click', () => {
+    function lastUserText(text) {
+      const marker = '[USER]\n'
+      const index = text.lastIndexOf(marker)
+      if (index < 0) return text.slice(-120)
+      const rest = text.slice(index + marker.length)
+      const next = rest.search(/\n\[/u)
+      return (next < 0 ? rest : rest.slice(0, next)).trim().slice(0, 120)
+    }
+
+    function composeReply(text) {
+      if (/compaction engine|压缩摘要|compact the conversation/i.test(text)) {
+        return [
+          '## Primary Request and Intent',
+          '- 测试压缩请求',
+          '',
+          '## Next Step',
+          '- 继续',
+        ].join('\n')
+      }
+      if (/请调用\s*bash|调用\s*bash\s*工具/.test(text) && !/\[TOOL_RESULT/.test(text)) {
+        return '```json\n{"tool_calls":[{"name":"bash","arguments":{"command":"echo dsh-tool-ok","description":"run echo"}}]}\n```'
+      }
+      if (/\[TOOL_RESULT/.test(text)) {
+        return text.includes('dsh-tool-ok') ? '工具执行结果：dsh-tool-ok' : '工具结果已收到'
+      }
+      if (/\[DSH_ATTACHMENTS\]/.test(text)) {
+        return '已收到附件。这是附件测试回复。'
+      }
+      if (text.includes('长回复测试')) {
+        return '长回复：' + '流式分片'.repeat(300)
+      }
+      return '收到：' + lastUserText(text) + '。这是测试回复，用于验证监听与回传。'
+    }
+
+    function submit() {
       const text = (editor.innerText || '').trim()
       if (text === '') return
+      window.__DSH_INPUTS__.push(text)
       add('user', text)
       editor.innerHTML = '<p><br></p>'
       window.setTimeout(() => {
         const target = add('assistant', '')
-        const full = '收到：' + text + '。这是测试回复，用于验证监听与回传。'
+        const full = composeReply(text)
         let index = 0
+        const step = full.length > 500 ? 2 : 12
         const timer = window.setInterval(() => {
           index += 1
           target.textContent = full.slice(0, index)
           if (index >= full.length) window.clearInterval(timer)
-        }, 12)
+        }, step)
       }, 260)
-    })
+    }
+
+    send.addEventListener('click', submit)
   </script>
 </body>
 </html>

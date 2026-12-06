@@ -1,7 +1,7 @@
 {
   "name": "dsh-doubao-bridge",
-  "version": "0.2.0",
-  "description": "DeepSeek Harness 豆包模型分支：把本机豆包注册为 provider，通过 CDP 注入双向收发。",
+  "version": "0.3.0",
+  "description": "DeepSeek Harness 豆包模型分支：CDP 桥接，支持工具调用、附件、workspace/历史注入与豆包云电脑技能。",
   "type": "module",
   "license": "MIT",
   "author": "xuanfeiboss",
@@ -25,6 +25,7 @@
   "files": [
     "lib",
     "src",
+    "skills",
     "cordis.patch.yml",
     "scripts",
     "README.md",
@@ -50,7 +51,10 @@
     "@deepseek-ai/cordis": "^4.1.0",
     "@deepseek-ai/schemastery": "^3.19.0",
     "@deepseek-ai/dsh-tools": "^0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.5"
+    "@deepseek-ai/dsh-llm": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-brand": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-skill": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-attachment": "^0.2.2-rc.5"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
@@ -60,7 +64,10 @@
     "tsup": "^8.3.5",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-brand": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-skill": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5"
   },
   "keywords": [
     "deepseek",

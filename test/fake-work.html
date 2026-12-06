@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>豆包工作 - 假页面</title>
+  <style>
+    body { font: 14px/1.6 sans-serif; margin: 0; background: #f6f7fb; }
+    #sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 180px; background: #111827; color: #fff; padding: 16px; }
+    #sidebar button { display: block; width: 100%; margin: 6px 0; padding: 8px; border: 0; border-radius: 6px; background: #1f2937; color: #fff; }
+    #main { margin-left: 210px; padding: 24px; }
+    #chat { min-height: 50vh; }
+    .message { display: flex; margin: 10px 0; }
+    .message.user { justify-content: flex-end; }
+    .message [data-testid="message_text_content"] { max-width: 75%; padding: 9px 12px; border-radius: 8px; background: #fff; white-space: pre-wrap; }
+    .message.user [data-testid="message_text_content"] { background: #2b5cff; color: #fff; }
+    #composer { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #e5e7eb; padding: 12px; }
+    .bar { display: flex; gap: 8px; align-items: flex-end; }
+    .tiptap { flex: 1; min-height: 40px; border: 1px solid #d1d5db; border-radius: 8px; padding: 8px; }
+    #send { height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: #2b5cff; color: #fff; }
+    #runtime { display: none; margin-right: 8px; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; }
+    #runtime-menu { display: none; position: fixed; right: 24px; bottom: 80px; background: #fff; border: 1px solid #d1d5db; border-radius: 8px; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+    #runtime-menu [role="menuitem"] { padding: 8px 14px; border-radius: 6px; cursor: pointer; }
+    #runtime-menu [role="menuitem"]:hover { background: #eef2ff; }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div>豆包工作</div>
+    <button id="work-tab">工作任务</button>
+    <button>对话</button>
+  </aside>
+  <main id="main">
+    <h2 id="view-title">对话</h2>
+    <div id="chat">
+      <div class="message assistant"><div data-testid="message_text_content">你好，我是豆包工作。</div></div>
+    </div>
+    <div id="composer">
+      <div class="bar">
+        <button id="runtime">本地电脑</button>
+        <div class="tiptap ProseMirror" contenteditable="true"><p><br></p></div>
+        <button id="send" aria-label="发送">发送</button>
+      </div>
+    </div>
+  </main>
+  <div id="runtime-menu">
+    <div role="menuitem" data-mode="cloud">云电脑</div>
+    <div role="menuitem" data-mode="local">本地电脑</div>
+  </div>
+  <script>
+    const runtime = document.getElementById('runtime')
+    const menu = document.getElementById('runtime-menu')
+    const title = document.getElementById('view-title')
+    const chat = document.getElementById('chat')
+    const editor = document.querySelector('.ProseMirror')
+    const send = document.getElementById('send')
+    window.__DSH_INPUTS__ = []
+    let work = false
+    let mode = 'local'
+
+    document.getElementById('work-tab').addEventListener('click', () => {
+      work = true
+      title.textContent = '工作任务'
+      runtime.style.display = 'inline-block'
+    })
+    runtime.addEventListener('click', () => {
+      menu.style.display = menu.style.display === 'block' ? 'none' : 'block'
+    })
+    for (const item of menu.querySelectorAll('[role="menuitem"]')) {
+      item.addEventListener('click', () => {
+        mode = item.getAttribute('data-mode')
+        runtime.textContent = mode === 'cloud' ? '云电脑' : '本地电脑'
+        title.textContent = `工作任务 · ${runtime.textContent}`
+        menu.style.display = 'none'
+      })
+    }
+    function add(role, text) {
+      const row = document.createElement('div')
+      row.className = 'message ' + role
+      const content = document.createElement('div')
+      content.setAttribute('data-testid', 'message_text_content')
+      content.textContent = text
+      row.appendChild(content); chat.appendChild(row)
+    }
+    function submit() {
+      const text = (editor.innerText || '').trim()
+      if (text === '') return
+      window.__DSH_INPUTS__.push(text)
+      add('user', text)
+      editor.innerHTML = '<p><br></p>'
+      window.setTimeout(() => add('assistant', '云电脑收到：' + text.slice(0, 80)), 300)
+    }
+    send.addEventListener('click', submit)
+  </script>
+</body>
+</html>

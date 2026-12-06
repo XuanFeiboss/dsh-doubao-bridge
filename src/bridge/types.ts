@@ -59,3 +59,17 @@ export interface SendResult {
   via?: string
   error?: string
 }
+
+/** 豆包工作的运行环境状态。 */
+export interface CloudStatus {
+  ok: boolean
+  mode: 'local' | 'cloud' | 'unknown'
+  runtimeText?: string
+  inputReady: boolean
+  sendReady: boolean
+  url: string
+  title: string
+  body: string
+  changed?: boolean
+  error?: string
+}
