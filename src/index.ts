@@ -53,19 +53,28 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
-  ctx.llm.registerAdapter(['doubao'], new DoubaoAdapter(bridge, { resolveImagePath, log }))
+  const bundled = loadBundledSkill()
+  ctx.llm.registerAdapter(['doubao'], new DoubaoAdapter(bridge, {
+    resolveImagePath,
+    log,
+    skillHints: { [bundled.name]: bundled.trigger },
+  }))
 
   for (const tool of createTools(bridge)) {
     ctx.tools.register(tool)
   }
 
-  const bundled = loadBundledSkill()
   ctx.skills.register({
     name: bundled.name,
     description: bundled.description,
     whenToUse: bundled.whenToUse,
     source: 'bundled',
     content: bundled.content,
+    metadata: {
+      protocol: bundled.protocol,
+      version: bundled.version,
+      trigger: bundled.trigger,
+    },
   })
 
   const poll = setInterval(() => {

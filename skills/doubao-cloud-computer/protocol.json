@@ -1,0 +1,8 @@
+{
+  "protocol": "dsh-skill/1",
+  "name": "doubao-cloud-computer",
+  "version": 1,
+  "trigger": "云电脑",
+  "description": "在豆包云电脑执行自包含任务",
+  "whenToUse": "用户提到豆包云电脑、云端沙箱，或任务需要豆包工作的云电脑时使用。"
+}

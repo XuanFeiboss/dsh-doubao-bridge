@@ -37,6 +37,8 @@ import {
   newPromptState,
   normalizeMessages,
   parseToolOutput,
+  skillCatalogEntries,
+  skillManifestText,
   systemText,
   toolProtocol,
   type NormalizedMessage,
@@ -53,6 +55,8 @@ export interface DoubaoAdapterOptions {
   resolveImagePath?: (ref: Extract<ContentBlock, { type: 'image' }>['attachment']) => string | undefined
   /** 诊断日志。 */
   log?: (message: string) => void
+  /** 技能名 → 超短触发词，用于最省 token 的 skill manifest。 */
+  skillHints?: Readonly<Record<string, string>>
 }
 
 function estimateTokens(text: string): number {
@@ -196,7 +200,10 @@ export class DoubaoAdapter extends LlmAdapter {
   ): AsyncIterable<StreamChunk> {
     const tools = options.tools ?? []
     const system = systemText(messages)
+    const skillManifest = skillManifestText(skillCatalogEntries(messages), this.options.skillHints)
+    const skillFingerprint = fingerprint(skillManifest)
     const bootstrap = !state.bootstrapped
+    const skillChanged = !bootstrap && state.skillFingerprint !== skillFingerprint
     const fresh = bootstrap
       ? messages
       : messages.filter((message) => !state.sentIds.has(message.id) && isFreshInput(message))
@@ -204,9 +211,9 @@ export class DoubaoAdapter extends LlmAdapter {
 
     let prompt: string
     if (bootstrap) {
-      prompt = bootstrapPrompt(messages, tools)
+      prompt = bootstrapPrompt(messages, tools, this.options.skillHints)
     } else if (fresh.length > 0) {
-      prompt = deltaPrompt(messages, fresh, system, state.systemFingerprint, tools)
+      prompt = deltaPrompt(messages, fresh, system, state.systemFingerprint, tools, skillManifest, skillChanged)
     } else {
       // 只有 assistant 增量（例如从旧会话恢复）时，不再把历史重复发一遍；
       // 用一条极短的继续指令让豆包接着当前页面上下文回答。
@@ -283,6 +290,7 @@ export class DoubaoAdapter extends LlmAdapter {
     }
     state.systemFingerprint = fingerprint(system)
     state.toolsFingerprint = fingerprint(tools.map((tool) => `${tool.name}:${tool.description}`).join('\n'))
+    state.skillFingerprint = skillFingerprint
 
     const parsed = parseToolOutput(reply, tools)
     if (parsed !== null && parsed.calls.length > 0) {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-06
+
+把 `doubao-cloud-computer` 从“DSH 单端 runtime skill”改成 DSH ⇄ 豆包双端协议，按需加载。
+
+- 新增 `skills/doubao-cloud-computer/protocol.json`：DSH 与豆包共用的 `dsh-skill/1` 契约（name / trigger / version）
+- DSH 侧仍注册完整 `SKILL.md`；豆包侧只收一行 `name|trigger` manifest，不传 description/正文/hash
+- 豆包需要正文时调用 DSH `skill` 工具；DSH 返回 `<skill_content>`，每个会话只发送一次
+- 历史里的旧 skill 正文压成 `<skill_content name="..." cached="1"/>`，需要时再加载
+- skill 目录变化时发整份 `[DSH_SKILLS_UPDATE]`；目录清空会发空 manifest，避免残留旧技能
+- `SKILL.md` frontmatter 增加 `protocol` / `trigger` / `version`；description 缩短，降低 DSH skill catalog 常驻 token
+- `test/adapter.mjs` 新增 skill manifest 长度、正文不进入 bootstrap、按需加载、正文不重复、历史压缩、目录清空测试
+- 单技能 manifest 为 55 字符（name|trigger），正文只在加载时出现
+
 ## 0.3.0 — 2026-12-06
 
 把 0.2 的边界项接进 DSH 官方接口。

@@ -16,7 +16,14 @@
 - 连接方式：Chrome DevTools Protocol（CDP）注入渲染进程，不依赖截图/OCR
 - 兼容：走 DSH 原生 model catalog；原生模型选择器和读 `ctx.modelDirectories` 的 `dsh-composer-model-controls` 都会看到这个分支
 
-## 0.3.0 新增
+## 0.4.0 新增
+
+- **DSH ⇄ 豆包双端 Skill 协议**：`doubao-cloud-computer` 不再只存在于 DSH。DSH 侧保留完整 `SKILL.md`，豆包侧只收一行 `name|trigger` manifest；需要正文时通过 DSH `skill` 工具按需加载，加载一次后不再重复传输。
+- **最省 token 的线路**：单技能 manifest 只有 55 字符（`[DSH_SKILLS v1]` + `doubao-cloud-computer|云电脑` + 闭合标签），不传 description、正文或 hash；历史里的旧 skill 正文压成 `<skill_content name="..." cached="1"/>`。
+- **共用契约**：`skills/doubao-cloud-computer/protocol.json` 定义 `dsh-skill/1` 的 name / trigger / version，DSH 注册和豆包 manifest 都从这里读。
+- **目录变化**：skill 目录变化时发整份 `[DSH_SKILLS_UPDATE]`；目录清空发空 manifest，避免旧技能残留。
+
+## 0.3.0 已具备
 
 - **工具调用**：接 DSH 官方 `tool-call` 流。豆包没有原生 function calling，适配器把工具 schema 注入提示词，模型按约定输出 `tool_calls` JSON，适配器再转成 DSH 的 `tool-call` 分片；工具执行仍由 DSH 完成。
 - **附件**：模型声明 `text + image`；DSH 的 image attachment 会被解析成路径并通过 CDP 塞进豆包页面 `input[type=file]`。DSH 的 file handle 文本也会自动提取 `saved at "..."` 路径并上传。
@@ -41,13 +48,13 @@
 ## 安装
 
 ```powershell
-dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.3.0.tgz"
+dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.4.0.tgz"
 ```
 
 或直接从 GitHub 安装：
 
 ```powershell
-dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.3.0"
+dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.4.0"
 ```
 
 装完**完全退出 DSH**（托盘也退），再启动。
@@ -121,6 +128,22 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
 
 - `doubao_cloud_status`：查看当前是本地电脑、云电脑还是未识别
 - `doubao_cloud_task({ text, files?, wait?, timeoutMs? })`：切到“工作任务 → 云电脑”，上传可选附件，发送任务并等待回复
+
+### DSH ⇄ 豆包双端 Skill
+
+同一份 skill 由两端共同持有：
+
+- DSH 端：`ctx.skills` 注册完整 `SKILL.md`，`skill` 工具负责返回正文。
+- 豆包端：只接收 `[DSH_SKILLS v1]` + `doubao-cloud-computer|云电脑` 这一行；任务匹配时调用 `skill` 工具加载正文，不把 manifest 当正文。
+
+最省 token 的传输规则：
+
+1. bootstrap 只发 `name|trigger`，单技能 55 字符；不发 description、正文、hash。
+2. 正文只在豆包调用 `skill({"name":"doubao-cloud-computer"})` 时返回一次。
+3. 后续轮次不再发 manifest，也不再发正文；历史里的旧正文压成 `<skill_content name="..." cached="1"/>`。
+4. skill 目录变化才发整份 `[DSH_SKILLS_UPDATE]`；目录清空发空 manifest。
+
+`skills/doubao-cloud-computer/protocol.json` 是两端共用的契约文件；`SKILL.md` 是 DSH 侧正文。manifest 里的 trigger 来自 `protocol.json`，不会把整篇正文塞进每轮上下文。
 
 适用：
 
@@ -201,6 +224,7 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
 - 真实 DSH UI：`/compact` 成功，报告 `Compacted 4 history items (~757 tokens)`
 - 首次注入包含 `Working directory: /tmp/dsh-work`、历史回复；第二轮只发增量
 - 真实 DSH UI：上传图片后，附件路径进入提示词并通过 `DOM.setFileInputFiles` 进入豆包 file input（假页面记录到上传文件）
+- 双端 skill：bootstrap 只出现 55 字符 manifest，完整 `SKILL.md` 不进入；`skill` 工具首次加载后才出现正文，后续不重复；历史正文压成缓存占位
 - 假豆包工作页：`工作任务 → 云电脑` 切换、状态读取、发送、回复全部通过
 - 长回复保持多段 `text-delta`（测试 8 段）
 - 未验证：Windows 桌面客户端实机。当前验证环境是 Linux 云主机 + Chromium 假豆包页面；桌面端和网页版共用 Chromium DOM，差异主要在启动参数和安装路径

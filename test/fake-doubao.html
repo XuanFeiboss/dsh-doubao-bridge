@@ -77,7 +77,11 @@
       if (/请调用\s*bash|调用\s*bash\s*工具/.test(text) && !/\[TOOL_RESULT/.test(text)) {
         return '```json\n{"tool_calls":[{"name":"bash","arguments":{"command":"echo dsh-tool-ok","description":"run echo"}}]}\n```'
       }
+      if (/请加载云电脑技能/.test(text) && /\[DSH_SKILLS v1\]/.test(text) && !/\[TOOL_RESULT/.test(text)) {
+        return '```json\n{"tool_calls":[{"name":"skill","arguments":{"name":"doubao-cloud-computer"}}]}\n```'
+      }
       if (/\[TOOL_RESULT/.test(text)) {
+        if (/<skill_content name="doubao-cloud-computer"/.test(text)) return '云电脑技能已加载：使用 doubao_cloud_task。'
         return text.includes('dsh-tool-ok') ? '工具执行结果：dsh-tool-ok' : '工具结果已收到'
       }
       if (/\[DSH_ATTACHMENTS\]/.test(text)) {

@@ -88,7 +88,7 @@ await writeFile(imagePath, Buffer.from(
 
 try {
   const bridge = new DoubaoBridge(config, (message) => console.log(`  ${message}`))
-  const adapter = new DoubaoAdapter(bridge, { resolveImagePath: () => imagePath })
+  const adapter = new DoubaoAdapter(bridge, { resolveImagePath: () => imagePath, skillHints: { 'doubao-cloud-computer': '云电脑' } })
 
   const models = await adapter.listModels('doubao')
   check('模型目录有本机豆包', models.some((model) => model.id === 'doubao-web'))
@@ -183,6 +183,114 @@ try {
   check('工具结果作为增量发回', bridge.lastSentText.includes('[TOOL_RESULT') && bridge.lastSentText.includes('dsh-tool-ok'))
   check('工具后续跑完成', result.text.includes('工具执行结果：dsh-tool-ok'), result.text)
   check('工具后续 finish=stop', result.finish?.reason.kind === 'stop')
+
+  const skillSchema = {
+    name: 'skill',
+    description: 'Load the full instructions for a skill',
+    parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+  }
+  const skillCatalog = {
+    role: 'user',
+    content: [{ type: 'text', text: '<available_skills>\n- `doubao-cloud-computer`: 在豆包云电脑执行自包含任务\n</available_skills>' }],
+    source: {
+      kind: 'skill-catalog',
+      form: 'catalog',
+      entries: [{ name: 'doubao-cloud-computer', description: '在豆包云电脑执行自包含任务' }],
+    },
+  }
+  const skillStart = [
+    system('Working directory: /tmp/dsh-work\nYou are DSH.'),
+    user('请加载云电脑技能'),
+    skillCatalog,
+  ]
+  result = await collect(adapter, {
+    provider: 'doubao',
+    model: 'doubao-web',
+    sessionId: 'skill-session',
+    messages: skillStart,
+    tools: [skillSchema],
+  })
+  const skillCall = result.chunks.find((chunk) => chunk.type === 'block-end' && chunk.block.type === 'tool-call')
+  check('skill manifest 只发 name|trigger', bridge.lastSentText.includes('[DSH_SKILLS v1]') && bridge.lastSentText.includes('doubao-cloud-computer|云电脑'))
+  const manifestBlock = bridge.lastSentText.match(/\[DSH_SKILLS v1\][\s\S]*?\[\/DSH_SKILLS\]/)?.[0] ?? ''
+  check('skill manifest 足够短', manifestBlock.length > 0 && manifestBlock.length < 80, `${String(manifestBlock.length)} chars`)
+  check('skill 正文不进入 bootstrap', !bridge.lastSentText.includes('# 豆包云电脑（DSH ⇄ 豆包双端 skill）'))
+  check('skill 工具协议可加载', bridge.lastSentText.includes('调用 skill 工具加载完整说明'))
+  check('发出 skill 官方 tool-call', skillCall?.block.type === 'tool-call' && skillCall.block.name === 'skill')
+  check('skill 参数正确', skillCall?.block.type === 'tool-call' && skillCall.block.arguments === '{"name":"doubao-cloud-computer"}')
+  const skillCallId = skillCall?.block.type === 'tool-call' ? skillCall.block.id : undefined
+  const skillBody = '<skill_content name="doubao-cloud-computer">\n<skill_instructions>\n# 豆包云电脑（DSH ⇄ 豆包双端 skill）\n测试正文\n</skill_instructions>\n</skill_content>'
+  const assistantSkillCall = {
+    role: 'assistant',
+    content: [{ type: 'tool-call', id: skillCallId, name: 'skill', arguments: '{"name":"doubao-cloud-computer"}' }],
+    source: { kind: 'model', provider: 'doubao', model: 'doubao-web' },
+  }
+  const skillResult = {
+    role: 'tool',
+    content: [{ type: 'text', text: skillBody }],
+    source: { kind: 'tool', callId: skillCallId },
+    toolCallId: skillCallId,
+    isError: false,
+  }
+  result = await collect(adapter, {
+    provider: 'doubao',
+    model: 'doubao-web',
+    sessionId: 'skill-session',
+    messages: [...skillStart, assistantSkillCall, skillResult],
+    tools: [skillSchema],
+  })
+  check('skill 正文首次按需发送', bridge.lastSentText.includes('<skill_instructions>') && bridge.lastSentText.includes('测试正文'))
+  check('skill 正文不回传 manifest', !bridge.lastSentText.includes('[DSH_SKILLS v1]'))
+  check('skill 加载后继续回答', result.text.includes('云电脑技能已加载'), result.text)
+
+  result = await collect(adapter, {
+    provider: 'doubao',
+    model: 'doubao-web',
+    sessionId: 'skill-session',
+    messages: [...skillStart, assistantSkillCall, skillResult, user('继续')],
+    tools: [skillSchema],
+  })
+  check('skill 正文不重复发送', !bridge.lastSentText.includes('<skill_instructions>') && bridge.lastSentText.includes('继续'))
+
+  result = await collect(adapter, {
+    provider: 'doubao',
+    model: 'doubao-web',
+    sessionId: 'skill-clear-session',
+    messages: skillStart,
+    tools: [skillSchema],
+  })
+  result = await collect(adapter, {
+    provider: 'doubao',
+    model: 'doubao-web',
+    sessionId: 'skill-clear-session',
+    messages: [
+      ...skillStart,
+      { id: 'clear-user', role: 'user', content: [{ type: 'text', text: '目录清空' }], source: { kind: 'user' } },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '<available_skills>\n</available_skills>' }],
+        source: { kind: 'skill-catalog', form: 'catalog', update: true, entries: [] },
+      },
+    ],
+    tools: [skillSchema],
+  })
+  check('skill 目录清空会发空更新', bridge.lastSentText.includes('[DSH_SKILLS_UPDATE]') && bridge.lastSentText.includes('[DSH_SKILLS v1]\n[/DSH_SKILLS v1]'))
+
+  result = await collect(adapter, {
+    provider: 'doubao',
+    model: 'doubao-web',
+    sessionId: 'skill-history-session',
+    messages: [
+      system('Working directory: /tmp/dsh-work'),
+      user('上一步'),
+      assistantSkillCall,
+      skillResult,
+      user('继续'),
+    ],
+    tools: [skillSchema],
+  })
+  check('历史里的 skill 正文压成缓存占位', bridge.lastSentText.includes('<skill_content name="doubao-cloud-computer" cached="1"/>'))
+  check('历史不重复展开 skill 正文', !bridge.lastSentText.includes('测试正文'))
 
   result = await collect(adapter, {
     provider: 'doubao',

@@ -220,6 +220,8 @@ interface DoubaoAdapterOptions {
     }>['attachment']) => string | undefined;
     /** 诊断日志。 */
     log?: (message: string) => void;
+    /** 技能名 → 超短触发词，用于最省 token 的 skill manifest。 */
+    skillHints?: Readonly<Record<string, string>>;
 }
 declare class DoubaoAdapter extends LlmAdapter {
     private readonly bridge;

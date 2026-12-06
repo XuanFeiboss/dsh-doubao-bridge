@@ -14,6 +14,11 @@ import type {
   ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 
+export interface SkillCatalogEntry {
+  name: string
+  description: string
+}
+
 export interface NormalizedMessage {
   id: string
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
@@ -21,6 +26,8 @@ export interface NormalizedMessage {
   sourceKind?: string
   toolCallId?: string
   isError?: boolean
+  /** DSH 注入的 skill-catalog 条目；只取 name/description，正文绝不随目录传输。 */
+  skillEntries?: readonly SkillCatalogEntry[]
 }
 
 export interface ParsedToolCall {
@@ -43,6 +50,8 @@ export interface PromptState {
   systemFingerprint: string
   /** 上次注入的工具 schema 指纹。 */
   toolsFingerprint: string
+  /** 上次注入的紧凑 skill manifest 指纹。 */
+  skillFingerprint: string
   /** 上次绑定的豆包页面，页面切换后重新 bootstrap。 */
   pageKey: string
   /** 已经上传过的附件路径。 */
@@ -58,6 +67,7 @@ export function newPromptState(): PromptState {
     sentIds: new Set(),
     systemFingerprint: '',
     toolsFingerprint: '',
+    skillFingerprint: '',
     pageKey: '',
     uploadedPaths: new Set(),
     bootstrapped: false,
@@ -68,9 +78,21 @@ export function normalizeMessages(messages: GenerateOptions['messages']): Normal
   return messages.map((message, index) => {
     const id = 'id' in message && typeof message.id === 'string' ? message.id : `anon-${String(index)}`
     const source = 'source' in message ? message.source : undefined
-    const sourceKind = source !== undefined && typeof source === 'object' && 'kind' in source
-      ? String((source as { kind?: unknown }).kind ?? '')
+    const sourceRecord = source !== undefined && typeof source === 'object'
+      ? source as Record<string, unknown>
       : undefined
+    const sourceKind = sourceRecord !== undefined && typeof sourceRecord['kind'] === 'string'
+      ? sourceRecord['kind']
+      : undefined
+    const rawEntries = sourceKind === 'skill-catalog' && Array.isArray(sourceRecord?.['entries'])
+      ? sourceRecord['entries']
+      : []
+    const skillEntries = rawEntries.flatMap((entry): SkillCatalogEntry[] => {
+      if (entry === null || typeof entry !== 'object') return []
+      const record = entry as Record<string, unknown>
+      if (typeof record['name'] !== 'string' || typeof record['description'] !== 'string') return []
+      return [{ name: record['name'], description: record['description'] }]
+    })
     return {
       id,
       role: message.role,
@@ -78,6 +100,7 @@ export function normalizeMessages(messages: GenerateOptions['messages']): Normal
       ...(sourceKind === undefined || sourceKind === '' ? {} : { sourceKind }),
       ...('toolCallId' in message && typeof message.toolCallId === 'string' ? { toolCallId: message.toolCallId } : {}),
       ...('isError' in message && message.isError === true ? { isError: true } : {}),
+      ...(sourceKind === 'skill-catalog' ? { skillEntries } : {}),
     }
   })
 }
@@ -138,15 +161,61 @@ export function toolsText(tools: readonly ToolSchema[] | undefined): string {
 
 export function toolProtocol(tools: readonly ToolSchema[] | undefined): string {
   if (tools === undefined || tools.length === 0) return ''
+  const hasSkillTool = tools.some((tool) => tool.name === 'skill')
   return [
     '## DSH 工具协议',
     '你可以使用下面这些 DSH 官方工具。需要工具时，只输出一个 JSON 对象（可以包在 ```json 代码块中），不要输出解释或前后缀：',
     '{"tool_calls":[{"name":"工具名","arguments":{...}}]}',
     'arguments 必须是 JSON 对象；一次调用多个工具就在 tool_calls 数组里放多个。',
     '收到“工具结果”后继续：需要更多工具就再输出 tool_calls，否则直接回答用户。',
+    ...(hasSkillTool
+      ? ['如果 [DSH_SKILLS] 中的技能匹配任务，先调用 skill 工具加载完整说明；不要把 manifest 当正文，也不要重复加载同一技能。']
+      : []),
     '',
     toolsText(tools),
   ].join('\n')
+}
+
+/** 取最后一份 skill-catalog 的条目；DSH 的目录更新是整份替换，不能累加。 */
+export function skillCatalogEntries(messages: readonly NormalizedMessage[]): SkillCatalogEntry[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.sourceKind === 'skill-catalog' && message.skillEntries !== undefined) {
+      return [...message.skillEntries]
+    }
+  }
+  return []
+}
+
+/**
+ * 双端 skill 的最省 token 线路：
+ * - 只发 `name|trigger`，不发 description/正文/hash；
+ * - 正文由 DSH 的 skill 工具按需返回一次，之后走历史缓存；
+ * - 目录变化时重发整份 manifest，避免增量拼接。
+ */
+export function skillManifestText(
+  entries: readonly SkillCatalogEntry[],
+  hints: Readonly<Record<string, string>> = {},
+): string {
+  if (entries.length === 0) return ''
+  const lines = entries.map((entry) => {
+    const fallback = entry.description.split(/[。；;，,\n]/u)[0] ?? ''
+    const trigger = (hints[entry.name] ?? fallback)
+      .replace(/\s+/gu, ' ')
+      .replace(/\|/gu, '/')
+      .trim()
+      .slice(0, 16)
+    return trigger === '' ? entry.name : `${entry.name}|${trigger}`
+  })
+  return ['[DSH_SKILLS v1]', ...lines, '[/DSH_SKILLS]'].join('\n')
+}
+
+/** 历史里的完整 skill 正文压成占位符；首次工具结果仍原样发送。 */
+export function compactSkillContent(text: string): string {
+  return text.replace(
+    /<skill_content\s+name="([^"]+)"[^>]*>[\s\S]*?<\/skill_content>/gu,
+    '<skill_content name="$1" cached="1"/>',
+  )
 }
 
 function serializeBlock(block: ContentBlock): string {
@@ -166,11 +235,12 @@ function serializeBlock(block: ContentBlock): string {
   }
 }
 
-export function serializeMessage(message: NormalizedMessage): string {
-  const body = message.content
+export function serializeMessage(message: NormalizedMessage, compactSkills = false): string {
+  const raw = message.content
     .map(serializeBlock)
     .filter((text) => text.trim() !== '')
     .join('\n')
+  const body = compactSkills ? compactSkillContent(raw) : raw
   if (body === '') return ''
   switch (message.role) {
     case 'system':
@@ -191,15 +261,20 @@ export function historyText(messages: readonly NormalizedMessage[]): string {
   return messages
     .filter((message) => message.role !== 'system' && message.role !== 'developer')
     .filter((message) => message.role !== 'user' || isRealUser(message))
-    .map(serializeMessage)
+    .map((message) => serializeMessage(message, true))
     .filter((text) => text !== '')
     .join('\n\n')
 }
 
-export function bootstrapPrompt(messages: readonly NormalizedMessage[], tools: readonly ToolSchema[] | undefined): string {
+export function bootstrapPrompt(
+  messages: readonly NormalizedMessage[],
+  tools: readonly ToolSchema[] | undefined,
+  skillHints: Readonly<Record<string, string>> = {},
+): string {
   const system = systemText(messages)
   const history = historyText(messages)
   const latest = latestRealUserText(messages)
+  const skillManifest = skillManifestText(skillCatalogEntries(messages), skillHints)
   return [
     '[DSH_NATIVE_CONTEXT]',
     '你正在通过 DSH 模型分支对话。下面是 DSH 原生 system prompt、工作区、工具清单和完整对话历史。',
@@ -207,6 +282,7 @@ export function bootstrapPrompt(messages: readonly NormalizedMessage[], tools: r
     system === '' ? '## DSH system prompt\n(empty)' : `## DSH system prompt\n${system}`,
     '',
     toolProtocol(tools) === '' ? '## DSH 工具协议\n(本轮没有可用工具)' : toolProtocol(tools),
+    ...(skillManifest === '' ? [] : ['', '## DSH 技能目录（只含 name|trigger，正文按需加载）', skillManifest]),
     '',
     '## DSH 对话历史',
     history === '' ? '(empty)' : history,
@@ -224,10 +300,16 @@ export function deltaPrompt(
   currentSystem: string,
   previousSystemFingerprint: string,
   tools: readonly ToolSchema[] | undefined,
+  skillManifest = '',
+  skillChanged = false,
 ): string {
   const parts: string[] = []
   if (fingerprint(currentSystem) !== previousSystemFingerprint) {
     parts.push('[DSH_CONTEXT_UPDATE]', currentSystem, '[/DSH_CONTEXT_UPDATE]', '')
+  }
+  if (skillChanged) {
+    const manifest = skillManifest === '' ? '[DSH_SKILLS v1]\n[/DSH_SKILLS v1]' : skillManifest
+    parts.push('[DSH_SKILLS_UPDATE]', manifest, '[/DSH_SKILLS_UPDATE]', '')
   }
   parts.push('[DSH_CONTINUATION]')
   for (const message of fresh) {
