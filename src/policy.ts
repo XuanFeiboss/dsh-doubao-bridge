@@ -47,6 +47,25 @@ function policyPath(root: string): string {
   return join(root, DESKTOP_POLICY_FILE)
 }
 
+/** 读取某个 workspace 的有效权限；文件不存在时返回全局默认（只读，不写文件）。 */
+export function readWorkspacePolicy(workspacePath: string, globalMode: DesktopMode): DesktopPolicyState {
+  const file = policyPath(workspacePath)
+  const workspaceMode = readWorkspaceMode(workspacePath)
+  if (workspaceMode !== undefined) {
+    return { mode: workspaceMode, source: 'workspace', workspacePath, file }
+  }
+  return { mode: globalMode, source: 'global', workspacePath, file }
+}
+
+/** 写入某个 workspace 的覆盖文件；供设置页与工具共用。 */
+export function writeWorkspacePolicy(workspacePath: string, mode: DesktopMode): DesktopPolicyState {
+  if (!isDesktopMode(mode)) throw new Error(`invalid desktop mode: ${String(mode)}`)
+  const file = policyPath(workspacePath)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({ desktopMode: mode }, null, 2) + '\n', 'utf8')
+  return { mode, source: 'workspace', workspacePath, file }
+}
+
 function readWorkspaceMode(root: string | undefined): DesktopMode | undefined {
   if (root === undefined) return undefined
   const file = policyPath(root)
@@ -88,27 +107,15 @@ export function createDesktopPolicy(host: DesktopPolicyHost): DesktopPolicy {
   return {
     async resolve(agent, signal) {
       const workspacePath = await rootOf(agent, signal)
-      const file = workspacePath === undefined ? undefined : policyPath(workspacePath)
-      const workspaceMode = readWorkspaceMode(workspacePath)
-      if (workspaceMode !== undefined) {
-        return { mode: workspaceMode, source: 'workspace', workspacePath, file }
-      }
-      return {
-        mode: host.globalMode,
-        source: 'global',
-        ...(workspacePath === undefined ? {} : { workspacePath }),
-        ...(file === undefined ? {} : { file }),
-      }
+      if (workspacePath === undefined) return { mode: host.globalMode, source: 'global' }
+      return readWorkspacePolicy(workspacePath, host.globalMode)
     },
 
     async set(agent, mode, signal) {
       if (!isDesktopMode(mode)) throw new Error(`invalid desktop mode: ${String(mode)}`)
       const workspacePath = await rootOf(agent, signal)
       if (workspacePath === undefined) throw new Error('当前会话没有可用 workspace，无法写入桌面权限')
-      const file = policyPath(workspacePath)
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(file, JSON.stringify({ desktopMode: mode }, null, 2) + '\n', 'utf8')
-      return { mode, source: 'workspace', workspacePath, file }
+      return writeWorkspacePolicy(workspacePath, mode)
     },
   }
 }

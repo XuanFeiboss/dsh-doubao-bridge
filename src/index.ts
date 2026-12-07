@@ -21,6 +21,7 @@ import { DoubaoBridge } from './bridge/manager.js'
 import { createTools } from './tools.js'
 import { loadBundledSkill } from './skill.js'
 import { createDesktopPolicy, type DesktopPolicyHost } from './policy.js'
+import { installDesktopPolicyUi } from './ui.js'
 
 export const name = 'doubao-bridge'
 export const inject = ['tools', 'llm', 'skills']
@@ -29,7 +30,8 @@ export { DoubaoAdapter } from './adapter.js'
 export { DoubaoBridge } from './bridge/manager.js'
 export { createTools } from './tools.js'
 export type { BridgeStatus, CloudStatus, DoubaoMessage, DoubaoSnapshot, SendResult, ProbeResult } from './bridge/types.js'
-export { createDesktopPolicy, DESKTOP_POLICY_FILE, isDesktopMode } from './policy.js'
+export { createDesktopPolicy, DESKTOP_POLICY_FILE, isDesktopMode, readWorkspacePolicy, writeWorkspacePolicy } from './policy.js'
+export { POLICY_UI_PATH } from './ui.js'
 export type { DesktopMode, DesktopPolicy, DesktopPolicyState } from './policy.js'
 
 export function apply(ctx: Context, config: Config): void {
@@ -68,6 +70,10 @@ export function apply(ctx: Context, config: Config): void {
     globalMode: config.desktopMode,
     workingDirectory: ctx.get('workingDirectory') as DesktopPolicyHost['workingDirectory'],
     workspaceRegistry: ctx.get('workspaceRegistry') as DesktopPolicyHost['workspaceRegistry'],
+  })
+
+  ctx.inject(['webServer'], (webCtx) => {
+    installDesktopPolicyUi(webCtx, config.desktopMode, log)
   })
 
   for (const tool of createTools(bridge, policy)) {

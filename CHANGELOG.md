@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 — 2026-12-07
+
+设置页可视开关：按 workspace 切换「允许全部桌面 / 只允许云电脑」。
+
+- 浏览器半 `client.js` 注册 `settings.section`：列出所有 workspace，每个 workspace 两个选项
+- 宿主新增 `/_dsh-doubao-bridge/state` 与 `/mode` 路由，使用进程随机令牌
+- 设置页与 `doubao_desktop_policy` 共用 `<workspace>/.dsh/doubao-bridge.json`
+- 新增 `readWorkspacePolicy` / `writeWorkspacePolicy`，设置页不猜路径，只按 workspace id 写入
+- `package.json` 声明 `dsh.client`，安装后由 DSH 自动加载浏览器半，无需单独登记
+- 版本 0.5.0 → 0.6.0
+
 ## 0.5.0 — 2026-12-06
 
 workspace 桌面权限：允许全部桌面，或只允许云电脑。

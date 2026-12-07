@@ -279,6 +279,10 @@ interface DesktopPolicy {
     set(agent: unknown, mode: DesktopMode, signal?: AbortSignal): Promise<DesktopPolicyState>;
 }
 declare function isDesktopMode(value: unknown): value is DesktopMode;
+/** 读取某个 workspace 的有效权限；文件不存在时返回全局默认（只读，不写文件）。 */
+declare function readWorkspacePolicy(workspacePath: string, globalMode: DesktopMode): DesktopPolicyState;
+/** 写入某个 workspace 的覆盖文件；供设置页与工具共用。 */
+declare function writeWorkspacePolicy(workspacePath: string, mode: DesktopMode): DesktopPolicyState;
 declare function createDesktopPolicy(host: DesktopPolicyHost): DesktopPolicy;
 
 /**
@@ -288,6 +292,16 @@ declare function createDesktopPolicy(host: DesktopPolicyHost): DesktopPolicy;
  */
 
 declare function createTools(bridge: DoubaoBridge, policy: DesktopPolicy): any[];
+
+/**
+ * 设置页宿主半：把 workspace 权限列表暴露给浏览器，并写入当前进程的随机令牌。
+ *
+ * 浏览器半（client.js）只负责画界面；读/写仍由这里走 workspaceRegistry，
+ * 避免客户端直接猜文件路径。路由和 splash-video 一样只挂在 loopback 的
+ * DSH webServer 上，并要求 x-dsh-doubao-bridge-token。
+ */
+
+declare const POLICY_UI_PATH = "/_dsh-doubao-bridge";
 
 /**
  * dsh-doubao-bridge —— 把本机豆包接成 DSH 的一个模型分支。
@@ -308,4 +322,4 @@ declare const inject: string[];
 
 declare function apply(ctx: Context, config: Config): void;
 
-export { type BridgeStatus, type CloudStatus, Config, DESKTOP_POLICY_FILE, type DesktopMode, type DesktopPolicy, type DesktopPolicyState, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type ProbeResult, type SendResult, apply, createDesktopPolicy, createTools, inject, isDesktopMode, name };
+export { type BridgeStatus, type CloudStatus, Config, DESKTOP_POLICY_FILE, type DesktopMode, type DesktopPolicy, type DesktopPolicyState, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, POLICY_UI_PATH, type ProbeResult, type SendResult, apply, createDesktopPolicy, createTools, inject, isDesktopMode, name, readWorkspacePolicy, writeWorkspacePolicy };

@@ -16,6 +16,13 @@
 - 连接方式：Chrome DevTools Protocol（CDP）注入渲染进程，不依赖截图/OCR
 - 兼容：走 DSH 原生 model catalog；原生模型选择器和读 `ctx.modelDirectories` 的 `dsh-composer-model-controls` 都会看到这个分支
 
+## 0.6.0 新增
+
+- **设置页可视开关**：DSH 设置 → **豆包桌面权限**，按 workspace 列出所有已注册目录，每个目录可直接点选「允许全部桌面 / 只允许云电脑」。
+- **浏览器半**：`client.js` 通过 `settings.section` 注册页面；宿主 `/_dsh-doubao-bridge` 路由提供 workspace 列表与写入，带本次进程随机令牌。
+- **和工具共用同一份权限**：设置页写 `<workspace>/.dsh/doubao-bridge.json`，`doubao_desktop_policy` 与 Agent 工具读取同一文件。
+- 不需要手工编辑 JSON；改完立即生效，下次工具调用读取新权限。
+
 ## 0.5.0 新增
 
 - **workspace 桌面权限**：新增 `desktopMode`，可选 `all`（允许本机桌面 + 云电脑）或 `cloud-only`（只允许云电脑）。
@@ -56,13 +63,13 @@
 ## 安装
 
 ```powershell
-dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.5.0.tgz"
+dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.6.0.tgz"
 ```
 
 或直接从 GitHub 安装：
 
 ```powershell
-dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.5.0"
+dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.6.0"
 ```
 
 装完**完全退出 DSH**（托盘也退），再启动。
@@ -169,6 +176,10 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
 
 ## workspace 桌面权限
 
+在 DSH **设置 → 豆包桌面权限** 里可以直接切换每个 workspace，不用手工写文件。页面会列出所有已注册 workspace；选中「允许全部桌面」或「只允许云电脑」后立即写入该 workspace 的 `.dsh/doubao-bridge.json`。
+
+如果偏好命令行/工具方式，也仍然可用：
+
 两种模式：
 
 | 模式 | 含义 | 本机桌面工具 | 云电脑工具 |
@@ -185,7 +196,7 @@ DSH 执行工具后，把 `tool` 消息放回请求；适配器把工具结果�
 2. **插件全局默认**：`cordis.patch.yml` 的 `doubao-bridge.config.desktopMode`
 3. **内置默认**：`all`
 
-用工具切换当前 workspace：
+用工具切换当前 workspace（等价于设置页操作）：
 
 ```json
 {"mode": "cloud-only"}
