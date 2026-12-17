@@ -24,6 +24,8 @@ export interface Config {
   enabled: boolean
   /** 豆包客户端/浏览器打开的 CDP 调试端口。 */
   cdpPort: number
+  /** 可选：显式指定 Doubao.exe / DoubaoWork.exe 的完整路径；留空自动探测。 */
+  doubaoExe: string
   /** 启动时自动尝试连接；关闭后需显式调用 doubao_attach。 */
   autoAttach: boolean
   /** 页面快照轮询间隔（毫秒）。 */
@@ -43,6 +45,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   enabled: z.boolean().default(true).description('总开关：关闭后不注册模型分支与工具'),
   cdpPort: z.number().default(9333).min(1024).max(65535).description('豆包客户端的 Chrome DevTools 调试端口'),
+  doubaoExe: z.string().default('').description('豆包客户端可执行文件完整路径，留空自动探测（运行进程/注册表/常见目录）'),
   autoAttach: z.boolean().default(true).description('插件启动时自动尝试连接豆包页面'),
   pollMs: z.number().default(1000).min(200).max(10000).description('页面快照轮询间隔（毫秒）'),
   maxMessages: z.number().default(200).min(20).max(2000).description('内存中保留的最大消息条数'),

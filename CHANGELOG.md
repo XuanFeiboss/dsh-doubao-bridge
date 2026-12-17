@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0 — 2026-12-17
+
+一键启动豆包 + 豆包界面操作 + 无头豆包。
+
+- 一键启动：`launchDoubao` / `doubao_launch` 自动探测 Doubao.exe（运行进程、注册表 `HKCU\Software\Doubao`、常见目录），关闭未开调试端口的旧进程后用 `--remote-debugging-port` 重启，等待 CDP 就绪并自动连接；配置新增 `doubaoExe`
+- 界面操作：注入脚本 v4，新增 `uiState` / `openOptions` / `chooseOption` / `clickControl` / `closeMenus` / `newChat`；`BridgeStatus` 增加 `model` / `workspace` / `runtime` / `workspaceKind`
+- 新工具：`doubao_launch`、`doubao_ui`、`doubao_model`、`doubao_workspace`、`doubao_new_chat`、`doubao_headless`
+- 无头豆包：`assets/headless-doubao.html` + `src/headless.ts`，用本机 Chromium/Chrome/Edge 无头模式跑本地模拟豆包页面，走同一套 CDP 桥接与 UI 协议，可当豆包使用
+- 修复菜单选项收集：只把点击前已可见的选项算作旧选项，兼容菜单常驻 DOM 的页面
+- 选项匹配支持按行精确匹配（如“旗舰模型\n豆包 2.0 Pro”里的“豆包 2.0 Pro”）
+- 新增 `test/headless.mjs` 端到端测试；`files` 加入 `assets`
+- 版本 0.6.1 → 0.7.0
+
+## 0.6.1 — 2026-12-07
+
+修复豆包回复已经结束但 DSH 仍停在旧内容的问题。
+
+- `send` 不再只依赖豆包页面的“停止生成”按钮判断结束：文本静默 1.2 秒（streaming 时 2.2 秒）即收尾，避免按钮残留导致一直等到超时
+- `send` 轮询从 700ms 降到 300ms，减少 DSH 与豆包之间的可见延迟
+- CDP 短暂断开时先重新 attach 并继续等待，不再立刻把半截回复当成最终结果
+- 最终 DOM 文本不是流式前缀（Markdown/代码块重渲染）时，不再追加重复片段，由 `block-end` 携带完整回复收尾
+- 版本 0.6.0 → 0.6.1
+
 ## 0.6.0 — 2026-12-07
 
 设置页可视开关：按 workspace 切换「允许全部桌面 / 只允许云电脑」。

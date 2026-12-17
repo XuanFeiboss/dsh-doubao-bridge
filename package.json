@@ -1,7 +1,7 @@
 {
   "name": "dsh-doubao-bridge",
-  "version": "0.6.0",
-  "description": "DeepSeek Harness 豆包模型分支：CDP 桥接，支持工具调用、附件、workspace/历史注入、DSH⇄豆包双端 Skill 协议与 workspace 桌面权限设置页。",
+  "version": "0.7.0",
+  "description": "DeepSeek Harness 豆包模型分支：CDP 桥接，支持一键启动豆包、操作模型/工作区/运行环境等界面设置、无头豆包（模拟页面当豆包用）、工具调用、附件、workspace/历史注入、双端 Skill 协议与 workspace 桌面权限设置页。",
   "type": "module",
   "license": "MIT",
   "author": "xuanfeiboss",
@@ -27,6 +27,7 @@
     "lib",
     "client.js",
     "src",
+    "assets",
     "skills",
     "cordis.patch.yml",
     "scripts",

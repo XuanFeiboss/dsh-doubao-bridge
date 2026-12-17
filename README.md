@@ -16,6 +16,18 @@
 - 连接方式：Chrome DevTools Protocol（CDP）注入渲染进程，不依赖截图/OCR
 - 兼容：走 DSH 原生 model catalog；原生模型选择器和读 `ctx.modelDirectories` 的 `dsh-composer-model-controls` 都会看到这个分支
 
+## 0.7.0 新增
+
+- **一键启动豆包**：新增 `doubao_launch` 工具（以及 `doubao_attach({ launch: true })`）。自动探测 `Doubao.exe`：运行中进程 → 注册表 `HKCU\Software\Doubao` → 常见安装目录；豆包在跑但没开调试端口时会先关闭旧进程，带 `--remote-debugging-port=9333 --remote-allow-origins=*` 重启，再自动注入桥接并返回当前模型/工作区/运行环境。Windows 专用；可在配置 `doubaoExe` 里显式指定路径。
+- **豆包界面操作**：
+  - `doubao_ui`：`state` 读取模型/工作区/运行环境/模式开关；`inspect` 列出全部可见控件；`open` 展开下拉并列出选项；`choose` 选项；`click` 点控件（如“深度思考”“联网搜索”“工作任务”）；`new_chat` 新对话。
+  - `doubao_model`：查看或切换模型（如“豆包 2.0”“豆包 1.6 思考版”）。
+  - `doubao_workspace`：查看或切换工作区名称，或 `local/cloud/本地电脑/云电脑` 切换运行环境。
+  - `doubao_new_chat`：新建对话。
+- **无头豆包**：`doubao_headless({ action: "start" | "stop" | "status" })` 用本机 Chromium/Chrome/Edge 无头模式运行内置模拟豆包页面（`assets/headless-doubao.html`），暴露同样的 CDP 桥接协议，支持模型/工作区/云电脑切换、深度思考/联网搜索开关、新对话、附件上传、流式回复和 tool_calls 文本协议，可以在没有豆包客户端的环境里当“豆包”用来跑 DSH。
+- 状态栏 `doubao_status` 与 `BridgeStatus` 增加 `model` / `workspace` / `runtime` / `workspaceKind`。
+- 桥接注入脚本升级到 v4；新增 `test/headless.mjs` 端到端测试（云主机 Chromium 实测通过）。
+
 ## 0.6.0 新增
 
 - **设置页可视开关**：DSH 设置 → **豆包桌面权限**，按 workspace 列出所有已注册目录，每个目录可直接点选「允许全部桌面 / 只允许云电脑」。
@@ -63,13 +75,13 @@
 ## 安装
 
 ```powershell
-dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.6.0.tgz"
+dsh plugin --profile web add "D:\path\dsh-doubao-bridge-0.7.0.tgz"
 ```
 
 或直接从 GitHub 安装：
 
 ```powershell
-dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.6.0"
+dsh plugin --profile web add "github:XuanFeiboss/dsh-doubao-bridge#v0.7.0"
 ```
 
 装完**完全退出 DSH**（托盘也退），再启动。

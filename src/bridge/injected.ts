@@ -19,7 +19,7 @@ export function buildBridgeScript(cfg: InjectConfig): string {
 }
 
 function bridgeMain(CFG: InjectConfig): void {
-  const VERSION = 3
+  const VERSION = 4
   const w = window as unknown as Record<string, any>
   if (w.__DSH_DOUBAO__ !== undefined && w.__DSH_DOUBAO__.version === VERSION) {
     w.__DSH_DOUBAO__.configure(CFG)
@@ -362,6 +362,492 @@ function bridgeMain(CFG: InjectConfig): void {
     return { ...after, changed: true }
   }
 
+  // ===== 通用 UI 控件操作：模型 / 工作区 / 运行环境 / 开关 / 任意按钮 =====
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => { window.setTimeout(resolve, ms) })
+
+  const isDisabled = (el: HTMLElement): boolean => {
+    if (el instanceof HTMLButtonElement && el.disabled) return true
+    if (el.getAttribute('aria-disabled') === 'true') return true
+    return false
+  }
+
+  const controlLabel = (el: HTMLElement | null): string => {
+    if (el === null) return ''
+    return norm(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent || '')
+  }
+
+  const describeTrigger = (el: HTMLElement | null): Record<string, unknown> | null => {
+    if (el === null) return null
+    return {
+      text: norm(el.innerText || el.textContent || ''),
+      aria: el.getAttribute('aria-label') ?? '',
+      testid: el.getAttribute('data-testid') ?? '',
+      tag: el.tagName,
+    }
+  }
+
+  const stateAttrs = (el: HTMLElement | null): Record<string, unknown> => {
+    if (el === null) return {}
+    return {
+      pressed: el.getAttribute('aria-pressed'),
+      checked: el.getAttribute('aria-checked'),
+      selected: el.getAttribute('aria-selected'),
+      expanded: el.getAttribute('aria-expanded'),
+      disabled: isDisabled(el),
+    }
+  }
+
+  const loosePointer = (el: HTMLElement): boolean => {
+    try {
+      if (el.style.cursor === 'pointer') return true
+      const cls = typeof el.className === 'string' ? el.className : ''
+      return /cursor[-_]?pointer/i.test(cls)
+    } catch {
+      return false
+    }
+  }
+
+  let candCacheRevision = -1
+  let candCache: HTMLElement[] = []
+
+  const uiCandidates = (): HTMLElement[] => {
+    if (candCacheRevision === revision) return candCache
+    const selector = 'button, a, select, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"], [aria-haspopup], [aria-pressed], [aria-checked], [data-testid]'
+    const list = Array.from(document.querySelectorAll(selector)) as HTMLElement[]
+    // 一些版本用普通 div/span 当按钮：只补充光标为 pointer、文本很短的叶子节点。
+    for (const el of Array.from(document.querySelectorAll('div, span')) as HTMLElement[]) {
+      if (list.length > 600) break
+      if (el.childElementCount > 3 || !loosePointer(el)) continue
+      const text = norm(el.innerText || el.textContent || '')
+      if (text === '' || text.length > 24 || text.includes('\n')) continue
+      list.push(el)
+    }
+    const ranked = list
+      .filter((el) => {
+        const rect = el.getBoundingClientRect()
+        if (rect.width < 4 || rect.height < 4 || rect.width > 620 || rect.height > 160) return false
+        if (!visible(el)) return false
+        const text = norm(el.innerText || el.textContent || '')
+        if (text.length > 80) return false
+        return text !== '' || (el.getAttribute('aria-label') ?? '') !== ''
+      })
+      .sort((a, b) => {
+        const rank = (el: HTMLElement): number => {
+          if (el.tagName === 'BUTTON') return 3
+          if (/^(button|menuitem|menuitemradio|option|radio|switch|tab|combobox)$/.test(el.getAttribute('role') ?? '')) return 3
+          if (el.hasAttribute('aria-haspopup')) return 2
+          return 1
+        }
+        return rank(b) - rank(a)
+      })
+    const seen = new Set<string>()
+    const result: HTMLElement[] = []
+    for (const el of ranked) {
+      const rect = el.getBoundingClientRect()
+      const key = `${norm(el.innerText || el.textContent || '')}|${el.getAttribute('aria-label') ?? ''}|${String(el.getAttribute('data-testid') ?? '')}|${String(Math.round(rect.top))}|${String(Math.round(rect.left))}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(el)
+    }
+    candCacheRevision = revision
+    candCache = result.slice(0, 140)
+    return candCache
+  }
+
+  const triggerScore = (el: HTMLElement, target: string): number => {
+    if (!visible(el) || isDisabled(el)) return -1000
+    const text = norm(el.innerText || el.textContent || '')
+    const aria = el.getAttribute('aria-label') ?? ''
+    const title = el.getAttribute('title') ?? ''
+    const tid = (el.getAttribute('data-testid') ?? '').toLowerCase()
+    const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase()
+    const blob = `${text} ${aria} ${title} ${tid} ${cls}`.toLowerCase()
+    if (text.length > 40 || text.includes('\n')) return -1000
+    if (/发送|上传|语音|停止|附件|send|upload|voice|stop|attach/i.test(`${text} ${aria}`)) return -1000
+    const t = target.trim().toLowerCase()
+    const line = text.toLowerCase()
+    let score = 0
+    let inComposer = false
+    try {
+      inComposer = el.closest('[data-testid*="chat_input" i], [data-testid*="composer" i], [class*="composer" i], [class*="chat-input" i], [class*="input-area" i], [class*="input-box" i], [class*="input-container" i]') !== null
+    } catch { /* ignore */ }
+    if (!inComposer) {
+      const rect = el.getBoundingClientRect()
+      inComposer = rect.top > (window.innerHeight || 800) * 0.55
+    }
+    if (inComposer) score += 25
+    if (el.hasAttribute('aria-haspopup') || el.hasAttribute('aria-expanded')) score += 40
+    if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || el.getAttribute('role') === 'combobox') score += 20
+
+    if (target === 'model') {
+      if (/模型|model/.test(`${text} ${aria} ${title} ${tid}`)) score += 120
+      if (/^(豆包|doubao)(\s|$|[\d.])/i.test(text) || /^(豆包|doubao)\s*(pro|lite|think|思考|快速)/i.test(text)) score += 80
+      if (/深度思考|联网搜索/.test(text)) score -= 150
+    } else if (target === 'workspace') {
+      if (/工作区|工作目录|workspace/i.test(`${text} ${aria} ${title} ${tid}`)) score += 120
+      if (text === '本地电脑' || text === '云电脑') score -= 80
+      if (/新对话|新建|搜索|设置|模型/.test(text)) score -= 100
+    } else if (target === 'runtime') {
+      if (text === '本地电脑' || text === '云电脑') score += 100
+      else return -1000
+    } else if (target === 'mode') {
+      if (/深度思考|思考|联网|搜索|模式|自动|快捷/.test(`${text} ${aria}`)) score += 90
+      if (/模型|model|发送/.test(`${text} ${aria}`)) score -= 100
+    } else {
+      if (line === t) score += 120
+      else if (aria.toLowerCase() === t) score += 110
+      else if (line.startsWith(t)) score += 80
+      else if (line.includes(t) || blob.includes(t)) score += 50
+    }
+    return score
+  }
+
+  const findTrigger = (target: string): HTMLElement | null => {
+    const t = target.trim()
+    if (t === '') return null
+    if (/^[.#\[]/.test(t)) {
+      try {
+        const direct = (Array.from(document.querySelectorAll(t)) as HTMLElement[]).find((el) => visible(el))
+        if (direct !== undefined) return direct
+      } catch { /* 不是选择器 */ }
+    }
+    let best: HTMLElement | null = null
+    let bestScore = 0
+    for (const el of uiCandidates()) {
+      const score = triggerScore(el, target)
+      if (score > bestScore) {
+        bestScore = score
+        best = el
+      }
+    }
+    return bestScore >= 20 ? best : null
+  }
+
+  const OPTION_SELECTOR = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], [role="tab"]'
+
+  let openedTrigger: HTMLElement | null = null
+  let openedOptions: HTMLElement[] = []
+
+  const pressEscape = async (): Promise<void> => {
+    const target = (document.activeElement as HTMLElement | null) ?? document.body
+    for (const type of ['keydown', 'keyup'] as const) {
+      const init = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }
+      try { target.dispatchEvent(new KeyboardEvent(type, init as KeyboardEventInit)) } catch { /* ignore */ }
+      try { document.dispatchEvent(new KeyboardEvent(type, init as KeyboardEventInit)) } catch { /* ignore */ }
+    }
+    await sleep(140)
+  }
+
+  const closeMenus = async (): Promise<Record<string, unknown>> => {
+    await pressEscape()
+    if (openedOptions.some((el) => el.isConnected && visible(el))) await pressEscape()
+    openedTrigger = null
+    openedOptions = []
+    return { ok: true }
+  }
+
+  const collectOptions = (trigger: HTMLElement | null, before: WeakSet<Element>): HTMLElement[] => {
+    const pool: HTMLElement[] = []
+    const push = (el: HTMLElement): void => {
+      if (el === trigger) return
+      if (before.has(el)) return
+      if (!visible(el) || isDisabled(el)) return
+      const text = norm(el.innerText || el.textContent || '')
+      const aria = el.getAttribute('aria-label') ?? ''
+      if (text === '' && aria === '') return
+      const rect = el.getBoundingClientRect()
+      if (rect.width < 8 || rect.height < 8 || rect.width > 560 || rect.height > 180) return
+      if (text.length > 120) return
+      pool.push(el)
+    }
+    for (const el of Array.from(document.querySelectorAll(OPTION_SELECTOR)) as HTMLElement[]) push(el)
+    if (pool.length === 0) {
+      const containers = Array.from(document.querySelectorAll('[role="menu"], [role="listbox"], [role="dialog"], [data-radix-popper-content-wrapper], [class*="popover" i], [class*="dropdown" i], [class*="popper" i], [class*="select-menu" i], [class*="menu-content" i], [class*="menu-inner" i]')) as HTMLElement[]
+      for (const box of containers) {
+        if (!visible(box)) continue
+        for (const el of Array.from(box.querySelectorAll('button, li, [tabindex], div, span')) as HTMLElement[]) {
+          if (el.childElementCount > 3) continue
+          push(el)
+        }
+      }
+    }
+    const seen = new Set<string>()
+    const result: HTMLElement[] = []
+    for (const el of pool) {
+      const text = norm(el.innerText || el.textContent || '') || (el.getAttribute('aria-label') ?? '')
+      if (seen.has(text)) continue
+      if (result.some((parent) => parent.contains(el))) continue
+      seen.add(text)
+      result.push(el)
+    }
+    return result.slice(0, 40)
+  }
+
+  const openOptions = async (target: string): Promise<Record<string, unknown>> => {
+    let name = target.trim()
+    if (name === '') return { ok: false, target, options: [], error: 'EMPTY_TARGET' }
+    let trig = findTrigger(name)
+    if (trig === null && name === 'workspace') {
+      // 有的版本没有独立的“工作区”下拉，把“本地电脑/云电脑”当成工作区选择。
+      name = 'runtime'
+      trig = findRuntimeButton() ?? findTrigger('runtime')
+    }
+    if (trig === null && name === 'runtime') trig = findRuntimeButton() ?? findTrigger('runtime')
+    if (trig === null) return { ok: false, target: name, options: [], error: 'TRIGGER_NOT_FOUND' }
+
+    await closeMenus()
+    const before = new WeakSet<Element>()
+    // 只把“点击前已可见”的选项算作旧选项；有些页面菜单常驻 DOM、只是 display:none 切换，不能因此被排除。
+    for (const el of Array.from(document.querySelectorAll(OPTION_SELECTOR))) {
+      if (visible(el as HTMLElement)) before.add(el)
+    }
+    const attrBefore = stateAttrs(trig)
+    clickNode(trig)
+    let options: HTMLElement[] = []
+    for (let i = 0; i < 8; i += 1) {
+      await sleep(160)
+      options = collectOptions(trig, before)
+      if (options.length > 0) break
+    }
+    openedTrigger = trig
+    openedOptions = options
+    const triggerText = controlLabel(trig)
+    if (options.length === 0) {
+      const attrAfter = stateAttrs(trig)
+      const toggled = JSON.stringify(attrBefore) !== JSON.stringify(attrAfter)
+      return {
+        ok: false,
+        target: name,
+        triggerText,
+        options: [],
+        toggled,
+        pressed: (attrAfter.pressed as string | null | undefined) ?? null,
+        checked: (attrAfter.checked as string | null | undefined) ?? null,
+        error: toggled ? 'TRIGGER_TOGGLED' : 'NO_OPTIONS',
+      }
+    }
+    return {
+      ok: true,
+      target: name,
+      triggerText,
+      options: options.map((el) => ({
+        text: norm(el.innerText || el.textContent || '') || (el.getAttribute('aria-label') ?? ''),
+        aria: el.getAttribute('aria-label') ?? undefined,
+        selected: el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-checked') === 'true',
+        disabled: isDisabled(el),
+        testid: el.getAttribute('data-testid') ?? undefined,
+      })),
+    }
+  }
+
+  const uiState = (withControls: boolean): Record<string, unknown> => {
+    const modelEl = findTrigger('model')
+    const workspaceEl = findTrigger('workspace')
+    const runtimeEl = findRuntimeButton()
+    const runtimeText = runtimeEl === null ? '' : norm(runtimeEl.innerText || runtimeEl.textContent || '')
+    const kind = runtimeText === '云电脑' ? 'cloud' : runtimeText === '本地电脑' ? 'local' : 'unknown'
+    const modes: Array<Record<string, unknown>> = []
+    const modeRe = /^(深度思考|思考|联网搜索|联网|自动|帮我写作|写作|图片生成|视频生成|翻译|编程|更多)$/i
+    const input = findInput()
+    let scope: HTMLElement | null = null
+    if (input !== null) {
+      const scopeSelector = '[data-testid*="chat_input" i], [data-testid*="composer" i], [class*="composer" i], [class*="chat-input" i], [class*="input-area" i], [class*="input-box" i], [class*="input-container" i], [class*="chat_input" i]'
+      const direct = input.closest(scopeSelector) as HTMLElement | null
+      const hasModeIn = (root: HTMLElement): boolean => Array.from(root.querySelectorAll('button, [role="button"], [role="switch"], [aria-pressed], [aria-checked]'))
+        .some((el) => el !== input && visible(el as HTMLElement) && (modeRe.test(norm(el.textContent || '')) || el.getAttribute('aria-pressed') !== null || el.getAttribute('aria-checked') !== null))
+      if (direct !== null && hasModeIn(direct)) {
+        scope = direct
+      } else {
+        // 向上找第一个包含模式开关/模式按钮的容器（最多 10 层），找不到再退回直接作用域。
+        let node: HTMLElement | null = input.parentElement
+        for (let i = 0; i < 10 && node !== null; i += 1) {
+          if (hasModeIn(node)) {
+            scope = node
+            break
+          }
+          node = node.parentElement
+        }
+        if (scope === null && direct !== null) scope = direct
+      }
+    }
+    if (scope !== null) {
+      for (const el of Array.from(scope.querySelectorAll('button, [role="button"], [role="switch"], [aria-pressed], [aria-checked]')) as HTMLElement[]) {
+        if (!visible(el) || el === input) continue
+        const text = norm(el.innerText || el.textContent || '') || (el.getAttribute('aria-label') ?? '')
+        if (text === '' || text.length > 16) continue
+        const pressed = el.getAttribute('aria-pressed')
+        const checked = el.getAttribute('aria-checked')
+        if (modeRe.test(text) || pressed !== null || checked !== null) {
+          if (modes.some((item) => item.text === text)) continue
+          modes.push({ text, pressed, checked, disabled: isDisabled(el) })
+        }
+      }
+    }
+    const out: Record<string, unknown> = {
+      ok: true,
+      url: location.href,
+      title: document.title,
+      model: modelEl === null ? '' : controlLabel(modelEl),
+      workspace: workspaceEl === null ? '' : controlLabel(workspaceEl),
+      runtime: runtimeText,
+      workspaceKind: kind,
+      modes: modes.slice(0, 12),
+      triggers: {
+        model: describeTrigger(modelEl),
+        workspace: describeTrigger(workspaceEl),
+        runtime: describeTrigger(runtimeEl),
+      },
+    }
+    if (withControls) {
+      out.controls = uiCandidates().slice(0, 80).map((el) => ({
+        text: norm(el.innerText || el.textContent || ''),
+        aria: el.getAttribute('aria-label') ?? '',
+        role: el.getAttribute('role') ?? '',
+        tag: el.tagName,
+        testid: el.getAttribute('data-testid') ?? '',
+        selected: el.getAttribute('aria-selected'),
+        checked: el.getAttribute('aria-checked'),
+        pressed: el.getAttribute('aria-pressed'),
+        disabled: isDisabled(el),
+      }))
+    }
+    return out
+  }
+
+  const chooseOption = async (target: string, value: string): Promise<Record<string, unknown>> => {
+    const desired = norm(value)
+    if (desired === '') return { ok: false, target, options: [], error: 'EMPTY_VALUE' }
+    const before = uiState(false)
+    const opened = await openOptions(target)
+    if (opened.ok !== true || openedOptions.length === 0) {
+      return { ok: false, target: String(opened.target ?? target), triggerText: opened.triggerText, options: [], error: String(opened.error ?? 'NO_OPTIONS') }
+    }
+    const targetName = String(opened.target ?? target)
+    const normLoose = (s: string): string => s.toLowerCase().replace(/[\s·\-_/|:：()（）\[\]【】]+/g, '')
+    const aliases = (v: string): string[] => {
+      const out = [v, normLoose(v)]
+      const low = v.trim().toLowerCase()
+      if (targetName === 'runtime' || targetName === 'workspace') {
+        if (low === 'local' || low === '本地' || low === '本机' || low === '本地电脑' || low === 'local pc') out.push('本地电脑', 'local')
+        if (low === 'cloud' || low === '云' || low === '云端' || low === '云电脑' || low === 'cloud pc') out.push('云电脑', 'cloud')
+      }
+      return out
+    }
+    const wanted = aliases(desired).map((item) => item.toLowerCase())
+    const wantedLoose = wanted.map(normLoose)
+    const desiredLow = desired.toLowerCase()
+    let matchedIndex = -1
+    let matchedScore = 0
+    openedOptions.forEach((el, index) => {
+      const rawText = el.innerText || el.textContent || ''
+      // 选项里常带副标题/描述（如“旗舰模型\n豆包 2.0 Pro”）：把每一行也当独立候选，保证精确匹配到模型名本身。
+      const lines = rawText.split(/\n+/).map((line) => norm(line)).filter((line) => line !== '')
+      const variants = Array.from(new Set([
+        norm(rawText),
+        ...lines,
+        norm(el.getAttribute('aria-label') ?? ''),
+        norm(el.getAttribute('title') ?? ''),
+      ].filter((item) => item !== '')))
+      let score = 0
+      for (const variant of variants) {
+        const lower = variant.toLowerCase()
+        const loose = normLoose(variant)
+        if (lower === desiredLow) score = Math.max(score, 100)
+        else if (wanted.includes(lower)) score = Math.max(score, 95)
+        else if (wantedLoose.includes(loose)) score = Math.max(score, 90)
+        else if (desiredLow.length >= 2 && lower.startsWith(desiredLow)) score = Math.max(score, 80)
+        else if (wanted.some((item) => item.length >= 2 && lower.includes(item))) score = Math.max(score, 70)
+        else if (desiredLow.length >= 2 && lower.includes(desiredLow)) score = Math.max(score, 60)
+      }
+      if (score > matchedScore) {
+        matchedScore = score
+        matchedIndex = index
+      }
+    })
+    const optionTexts = ((opened.options as Array<{ text?: string }>) ?? []).map((item) => String(item.text ?? ''))
+    if (matchedIndex < 0) {
+      await closeMenus()
+      return { ok: false, target: targetName, triggerText: opened.triggerText, options: optionTexts, error: 'OPTION_NOT_FOUND' }
+    }
+    const chosenEl = openedOptions[matchedIndex]!
+    const chosenText = norm(chosenEl.innerText || chosenEl.textContent || '') || (chosenEl.getAttribute('aria-label') ?? '')
+    clickNode(chosenEl)
+    await sleep(700)
+    openedTrigger = null
+    openedOptions = []
+    const after = uiState(false)
+    const pick = (s: Record<string, unknown>): Record<string, unknown> => ({ model: s.model, workspace: s.workspace, runtime: s.runtime, workspaceKind: s.workspaceKind })
+    return {
+      ok: true,
+      target: targetName,
+      chosen: chosenText,
+      changed: JSON.stringify(pick(before)) !== JSON.stringify(pick(after)),
+      triggerText: opened.triggerText,
+      options: optionTexts,
+      before: pick(before),
+      after: pick(after),
+    }
+  }
+
+  const clickControl = async (needle: string): Promise<Record<string, unknown>> => {
+    const want = norm(needle)
+    if (want === '') return { ok: false, clicked: false, error: 'EMPTY' }
+    let el: HTMLElement | null = null
+    if (/^[.#\[]/.test(want)) {
+      try {
+        el = (Array.from(document.querySelectorAll(want)) as HTMLElement[]).find((node) => visible(node)) ?? null
+      } catch { /* 不是选择器 */ }
+    }
+    if (el === null) {
+      const cands = uiCandidates()
+      const exact = cands.filter((node) => {
+        const text = norm(node.innerText || node.textContent || '')
+        return text === want || (node.getAttribute('aria-label') ?? '') === want || (node.getAttribute('data-testid') ?? '') === want
+      })
+      const pool = exact.length > 0 ? exact : cands.filter((node) => {
+        const text = norm(node.innerText || node.textContent || '')
+        return text.includes(want) || (node.getAttribute('aria-label') ?? '').includes(want)
+      })
+      el = pool[0] ?? null
+    }
+    if (el === null) el = findTextNode(want)
+    if (el === null) return { ok: false, clicked: false, error: 'CONTROL_NOT_FOUND' }
+    const before = stateAttrs(el)
+    const label = controlLabel(el)
+    clickNode(el)
+    await sleep(400)
+    const after = el.isConnected ? stateAttrs(el) : {}
+    return {
+      ok: true,
+      clicked: true,
+      text: label,
+      toggled: JSON.stringify(before) !== JSON.stringify(after) || !el.isConnected,
+      pressed: (after.pressed as string | null | undefined) ?? null,
+      checked: (after.checked as string | null | undefined) ?? null,
+      before: JSON.stringify(before),
+      after: JSON.stringify(after),
+    }
+  }
+
+  const newChat = async (): Promise<Record<string, unknown>> => {
+    const labels = ['新对话', '新建对话', '新聊天', '新建聊天', '开启新对话', '新建会话', '新会话']
+    let el: HTMLElement | null = null
+    for (const node of uiCandidates()) {
+      const text = norm(node.innerText || node.textContent || '')
+      const aria = node.getAttribute('aria-label') ?? ''
+      const tid = node.getAttribute('data-testid') ?? ''
+      if (labels.includes(text) || labels.includes(aria) || /new[-_ ]?(chat|conversation)/i.test(tid) || labels.some((label) => aria.includes(label))) {
+        el = node
+        break
+      }
+    }
+    if (el === null) return { ok: false, clicked: false, error: 'NEW_CHAT_NOT_FOUND' }
+    const label = controlLabel(el)
+    clickNode(el)
+    await sleep(650)
+    return { ok: true, clicked: true, text: label, url: location.href }
+  }
+
   const probe = (): Record<string, unknown> => {
     const count = (sel: string): number => {
       try { return document.querySelectorAll(sel).length } catch { return -1 }
@@ -440,5 +926,11 @@ function bridgeMain(CFG: InjectConfig): void {
     inputText,
     cloudStatus,
     ensureCloudRuntime,
+    uiState,
+    openOptions,
+    chooseOption,
+    closeMenus,
+    clickControl,
+    newChat,
   }
 }

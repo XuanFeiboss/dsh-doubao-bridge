@@ -35,6 +35,11 @@ export interface BridgeStatus {
   messages: DoubaoMessage[]
   lastError: string
   attachedAt: number
+  /** 豆包当前页面上识别到的模型/工作区/运行环境（可能为空字符串）。 */
+  model: string
+  workspace: string
+  runtime: string
+  workspaceKind: WorkspaceKind
 }
 
 /** doubao_probe 的返回。 */
@@ -71,5 +76,104 @@ export interface CloudStatus {
   title: string
   body: string
   changed?: boolean
+  error?: string
+}
+
+/** 运行环境：本地电脑 / 云电脑 / 未识别。 */
+export type WorkspaceKind = 'local' | 'cloud' | 'unknown'
+
+/** 页面上一个可交互控件的摘要。 */
+export interface UiTrigger {
+  text: string
+  aria?: string
+  testid?: string
+  tag?: string
+}
+
+/** 一个开关/模式按钮（如“深度思考”“联网搜索”）。 */
+export interface UiMode {
+  text: string
+  pressed?: string | null
+  checked?: string | null
+  disabled?: boolean
+}
+
+/** 页面上一个可见的按钮/菜单项/选项。 */
+export interface UiControl {
+  text: string
+  aria?: string
+  role?: string
+  tag?: string
+  testid?: string
+  selected?: string | null
+  checked?: string | null
+  pressed?: string | null
+  disabled?: boolean
+}
+
+/** 当前 UI 状态：模型、工作区、运行环境与可见控件。 */
+export interface UiState {
+  ok: boolean
+  url?: string
+  title?: string
+  model: string
+  workspace: string
+  runtime: string
+  workspaceKind: WorkspaceKind
+  modes: UiMode[]
+  triggers?: Record<string, UiTrigger | null>
+  controls?: UiControl[]
+  error?: string
+}
+
+/** 展开某个下拉菜单后看到的选项。 */
+export interface UiOption {
+  text: string
+  aria?: string
+  selected?: boolean
+  disabled?: boolean
+  testid?: string
+}
+
+export interface OpenOptionsResult {
+  ok: boolean
+  target: string
+  triggerText?: string
+  options: UiOption[]
+  toggled?: boolean
+  pressed?: string | null
+  checked?: string | null
+  error?: string
+}
+
+export interface ChooseOptionResult {
+  ok: boolean
+  target: string
+  chosen?: string
+  changed?: boolean
+  triggerText?: string
+  before?: { model?: string; workspace?: string; runtime?: string; workspaceKind?: string }
+  after?: { model?: string; workspace?: string; runtime?: string; workspaceKind?: string }
+  options?: string[]
+  error?: string
+}
+
+export interface ClickControlResult {
+  ok: boolean
+  clicked?: boolean
+  text?: string
+  toggled?: boolean
+  pressed?: string | null
+  checked?: string | null
+  before?: string
+  after?: string
+  error?: string
+}
+
+export interface NewChatResult {
+  ok: boolean
+  clicked?: boolean
+  text?: string
+  url?: string
   error?: string
 }

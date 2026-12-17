@@ -273,8 +273,15 @@ export class DoubaoAdapter extends LlmAdapter {
         yield { type: 'block-start', index: 0, blockType: 'text' }
         textStarted = true
       }
-      if (reply.length > emitted.length) {
+      if (reply.length > emitted.length && reply.startsWith(emitted)) {
         yield { type: 'text-delta', index: 0, text: reply.slice(emitted.length) }
+      } else if (reply !== emitted) {
+        // 豆包可能在后半段重新渲染 Markdown/代码块，导致最终 DOM 文本不是
+        // 之前流式前缀的严格延伸。此时不再追加重复片段，block-end 携带的
+        // 完整 reply 才是这一块的权威内容。
+        this.options.log?.(
+          `[doubao-adapter] final reply diverged from streamed prefix (${String(emitted.length)} -> ${String(reply.length)} chars)`,
+        )
       }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
     }

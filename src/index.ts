@@ -22,6 +22,7 @@ import { createTools } from './tools.js'
 import { loadBundledSkill } from './skill.js'
 import { createDesktopPolicy, type DesktopPolicyHost } from './policy.js'
 import { installDesktopPolicyUi } from './ui.js'
+import { stopHeadlessDoubaoSync } from './headless.js'
 
 export const name = 'doubao-bridge'
 export const inject = ['tools', 'llm', 'skills']
@@ -29,8 +30,11 @@ export { ConfigSchema as Config }
 export { DoubaoAdapter } from './adapter.js'
 export { DoubaoBridge } from './bridge/manager.js'
 export { createTools } from './tools.js'
-export type { BridgeStatus, CloudStatus, DoubaoMessage, DoubaoSnapshot, SendResult, ProbeResult } from './bridge/types.js'
+export type { BridgeStatus, ChooseOptionResult, ClickControlResult, CloudStatus, DoubaoMessage, DoubaoSnapshot, NewChatResult, OpenOptionsResult, ProbeResult, SendResult, UiControl, UiMode, UiOption, UiState, UiTrigger, WorkspaceKind } from './bridge/types.js'
 export { createDesktopPolicy, DESKTOP_POLICY_FILE, isDesktopMode, readWorkspacePolicy, writeWorkspacePolicy } from './policy.js'
+export { doctor, findDoubaoExe, launchDoubao, listDoubaoProcesses, quitDoubao } from './system.js'
+export { findChromium, getHeadlessStatus, headlessStatus, startHeadlessDoubao, stopHeadlessDoubao } from './headless.js'
+export type { HeadlessStatus, StartHeadlessOptions } from './headless.js'
 export { POLICY_UI_PATH } from './ui.js'
 export type { DesktopMode, DesktopPolicy, DesktopPolicyState } from './policy.js'
 
@@ -113,6 +117,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => { if (retry !== undefined) clearInterval(retry) }, 'doubao-bridge: retry')
 
   ctx.effect(() => () => { void bridge.detach() }, 'doubao-bridge: detach')
+  ctx.effect(() => () => { stopHeadlessDoubaoSync() }, 'doubao-bridge: headless')
 
   console.log(`[doubao-bridge] 已注册模型分支：doubao / 本机豆包（CDP 端口 ${String(config.cdpPort)}，自动连接=${config.autoAttach ? '开' : '关'}）`)
 }

@@ -25,6 +25,8 @@ interface Config {
     enabled: boolean;
     /** 豆包客户端/浏览器打开的 CDP 调试端口。 */
     cdpPort: number;
+    /** 可选：显式指定 Doubao.exe / DoubaoWork.exe 的完整路径；留空自动探测。 */
+    doubaoExe: string;
     /** 启动时自动尝试连接；关闭后需显式调用 doubao_attach。 */
     autoAttach: boolean;
     /** 页面快照轮询间隔（毫秒）。 */
@@ -90,6 +92,11 @@ interface BridgeStatus {
     messages: DoubaoMessage[];
     lastError: string;
     attachedAt: number;
+    /** 豆包当前页面上识别到的模型/工作区/运行环境（可能为空字符串）。 */
+    model: string;
+    workspace: string;
+    runtime: string;
+    workspaceKind: WorkspaceKind;
 }
 /** doubao_probe 的返回。 */
 interface ProbeResult {
@@ -125,6 +132,105 @@ interface CloudStatus {
     changed?: boolean;
     error?: string;
 }
+/** 运行环境：本地电脑 / 云电脑 / 未识别。 */
+type WorkspaceKind = 'local' | 'cloud' | 'unknown';
+/** 页面上一个可交互控件的摘要。 */
+interface UiTrigger {
+    text: string;
+    aria?: string;
+    testid?: string;
+    tag?: string;
+}
+/** 一个开关/模式按钮（如“深度思考”“联网搜索”）。 */
+interface UiMode {
+    text: string;
+    pressed?: string | null;
+    checked?: string | null;
+    disabled?: boolean;
+}
+/** 页面上一个可见的按钮/菜单项/选项。 */
+interface UiControl {
+    text: string;
+    aria?: string;
+    role?: string;
+    tag?: string;
+    testid?: string;
+    selected?: string | null;
+    checked?: string | null;
+    pressed?: string | null;
+    disabled?: boolean;
+}
+/** 当前 UI 状态：模型、工作区、运行环境与可见控件。 */
+interface UiState {
+    ok: boolean;
+    url?: string;
+    title?: string;
+    model: string;
+    workspace: string;
+    runtime: string;
+    workspaceKind: WorkspaceKind;
+    modes: UiMode[];
+    triggers?: Record<string, UiTrigger | null>;
+    controls?: UiControl[];
+    error?: string;
+}
+/** 展开某个下拉菜单后看到的选项。 */
+interface UiOption {
+    text: string;
+    aria?: string;
+    selected?: boolean;
+    disabled?: boolean;
+    testid?: string;
+}
+interface OpenOptionsResult {
+    ok: boolean;
+    target: string;
+    triggerText?: string;
+    options: UiOption[];
+    toggled?: boolean;
+    pressed?: string | null;
+    checked?: string | null;
+    error?: string;
+}
+interface ChooseOptionResult {
+    ok: boolean;
+    target: string;
+    chosen?: string;
+    changed?: boolean;
+    triggerText?: string;
+    before?: {
+        model?: string;
+        workspace?: string;
+        runtime?: string;
+        workspaceKind?: string;
+    };
+    after?: {
+        model?: string;
+        workspace?: string;
+        runtime?: string;
+        workspaceKind?: string;
+    };
+    options?: string[];
+    error?: string;
+}
+interface ClickControlResult {
+    ok: boolean;
+    clicked?: boolean;
+    text?: string;
+    toggled?: boolean;
+    pressed?: string | null;
+    checked?: string | null;
+    before?: string;
+    after?: string;
+    error?: string;
+}
+interface NewChatResult {
+    ok: boolean;
+    clicked?: boolean;
+    text?: string;
+    url?: string;
+    error?: string;
+}
 
 /**
  * 豆包桥核心：连接 → 注入 → 快照 → 填写/提交 → 等回复。
@@ -140,9 +246,13 @@ declare class DoubaoBridge {
     private log;
     private lastSent;
     private lastUploads;
+    private lastUiRevision;
+    private lastUiAt;
     private state;
     constructor(config: Config, log?: (message: string) => void);
     get status(): BridgeStatus;
+    /** 配置里显式指定的豆包可执行文件路径（可能为空）。 */
+    get doubaoExe(): string;
     /** 最近一次真正填进豆包输入框的完整文本，供诊断/测试使用。 */
     get lastSentText(): string;
     /** 最近一次成功塞进豆包 file input 的附件路径。 */
@@ -153,6 +263,23 @@ declare class DoubaoBridge {
     detach(): Promise<void>;
     /** 拉一次页面快照并更新状态。 */
     refresh(): Promise<BridgeStatus>;
+    /** 只刷新 UI 状态（模型/工作区/运行环境），不重建消息快照。 */
+    private refreshUi;
+    private ensureUiReady;
+    /** 读取当前模型、工作区、运行环境、模式开关与可见控件。 */
+    uiState(options?: {
+        controls?: boolean;
+    }): Promise<UiState>;
+    /** 展开一个下拉菜单（model / workspace / runtime / mode / 任意可见文本或 CSS 选择器）并返回选项。 */
+    openOptions(target: string): Promise<OpenOptionsResult>;
+    /** 在指定下拉菜单中选择一个选项（按文本/别名匹配）。 */
+    chooseOption(target: string, value: string): Promise<ChooseOptionResult>;
+    /** 按可见文本、aria-label、data-testid 或 CSS 选择器点击任意控件（按钮/开关/菜单项）。 */
+    clickControl(needle: string): Promise<ClickControlResult>;
+    /** 关闭当前打开的菜单/弹层（Esc）。 */
+    closeMenus(): Promise<void>;
+    /** 点击“新对话/新建对话”。 */
+    newChat(): Promise<NewChatResult>;
     probe(): Promise<ProbeResult>;
     /** 读取豆包工作当前运行环境（本地电脑/云电脑）。 */
     cloudStatus(): Promise<CloudStatus>;
@@ -294,6 +421,116 @@ declare function createDesktopPolicy(host: DesktopPolicyHost): DesktopPolicy;
 declare function createTools(bridge: DoubaoBridge, policy: DesktopPolicy): any[];
 
 /**
+ * 跨平台进程/端口诊断，以及 Windows 下“一键启动豆包并开放调试端口”。
+ *
+ * 查找安装路径的顺序：配置覆盖 → 正在运行的进程路径 → 注册表
+ * HKCU\Software\Doubao 的 InstallDir → 常见安装目录。
+ *
+ * `launchDoubao` 默认允许重启：豆包在跑但没带调试端口时，Chromium 单例会忽略
+ * 新参数，所以会先请求关闭窗口、再强制结束残留进程，然后带参数重新启动。
+ * 需要保留当前豆包会话时传 `restart: false`。
+ */
+
+interface ProcessInfo {
+    pid: number;
+    name: string;
+    command: string;
+}
+interface DoctorResult {
+    os: string;
+    processes: ProcessInfo[];
+    exePath: string;
+    portOpen: boolean;
+    targets: CdpTarget[];
+    hint: string;
+}
+/** 列出名字里带 doubao 的进程。 */
+declare function listDoubaoProcesses(): Promise<ProcessInfo[]>;
+/** 在配置覆盖、运行进程、注册表和常见安装位置里找主程序。 */
+declare function findDoubaoExe(override?: string): string;
+interface QuitResult {
+    ok: boolean;
+    stopped: number;
+    error?: string;
+}
+/** Windows：关闭所有豆包进程。先请求主窗口正常关闭，残留进程再强制结束。 */
+declare function quitDoubao(waitMs?: number): Promise<QuitResult>;
+interface LaunchOptions {
+    /** 显式指定 Doubao.exe 路径，覆盖自动探测。 */
+    exe?: string;
+    /** 豆包已在运行但没开调试端口时，是否先关闭再重启。默认 true。 */
+    restart?: boolean;
+    /** 等待调试端口就绪的最长时间（毫秒）。 */
+    waitMs?: number;
+    log?: (message: string) => void;
+}
+interface LaunchResult {
+    ok: boolean;
+    exe: string;
+    port: number;
+    /** 端口本来就已经是调试端口，无需启动。 */
+    alreadyOpen?: boolean;
+    /** 本次关闭的旧豆包进程数。 */
+    stopped?: number;
+    error?: string;
+}
+/**
+ * 一键启动豆包并开放 CDP 调试端口。
+ *
+ * - 调试端口已经可用：直接成功返回（`alreadyOpen: true`）；
+ * - 豆包在运行但没开端口：`restart !== false` 时自动关闭旧进程后重启；
+ * - 启动后等待 `/json/version` 就绪。
+ */
+declare function launchDoubao(port: number, options?: LaunchOptions | number): Promise<LaunchResult>;
+/** 汇总进程、端口与 target。 */
+declare function doctor(port: number): Promise<DoctorResult>;
+
+/**
+ * 无头豆包：用本机 Chromium/Chrome/Edge 的无头模式跑一个本地豆包页面，
+ * 通过 CDP 暴露给 dsh-doubao-bridge，当成“豆包”来用。
+ *
+ * 它是本地模拟页面（不是真实豆包模型）：支持同样的 DOM 协议——
+ * 消息节点 / Tiptap 输入框 / 发送按钮 / 模型选择 / 工作区选择 /
+ * 本地电脑与云电脑切换 / 深度思考与联网搜索开关 / 新对话 / 文件上传 /
+ * 流式回复与工具调用文本协议——因此桥接层、DSH 模型分支和所有 UI 工具
+ * 都可以原样作用在它上面。
+ */
+interface HeadlessStatus {
+    running: boolean;
+    port: number;
+    httpPort: number;
+    pid: number;
+    pageUrl: string;
+    chromium: string;
+    startedAt: number;
+    error?: string;
+}
+interface StartHeadlessOptions {
+    /** CDP 调试端口，默认 9333（与插件 cdpPort 一致）。 */
+    port?: number;
+    /** 本地页面 HTTP 端口，默认 0（随机空闲端口）。 */
+    httpPort?: number;
+    /** 显式指定 Chromium/Chrome/Edge 可执行文件。 */
+    chromium?: string;
+    /** 等待调试端口就绪的最长时间（毫秒）。 */
+    waitMs?: number;
+    /** 页面标题（默认“豆包 - 无头版”）。 */
+    title?: string;
+}
+/** 找一个可用的 Chromium 内核浏览器。 */
+declare function findChromium(): string;
+/** 查询当前无头豆包状态。 */
+declare function headlessStatus(): HeadlessStatus;
+/** 启动无头豆包（若已在同一端口运行则复用）。 */
+declare function startHeadlessDoubao(options?: StartHeadlessOptions): Promise<HeadlessStatus & {
+    reused?: boolean;
+}>;
+/** 停止无头豆包，释放端口和临时用户目录。 */
+declare function stopHeadlessDoubao(): Promise<HeadlessStatus>;
+/** 别名，便于外部调用。 */
+declare const getHeadlessStatus: typeof headlessStatus;
+
+/**
  * 设置页宿主半：把 workspace 权限列表暴露给浏览器，并写入当前进程的随机令牌。
  *
  * 浏览器半（client.js）只负责画界面；读/写仍由这里走 workspaceRegistry，
@@ -322,4 +559,4 @@ declare const inject: string[];
 
 declare function apply(ctx: Context, config: Config): void;
 
-export { type BridgeStatus, type CloudStatus, Config, DESKTOP_POLICY_FILE, type DesktopMode, type DesktopPolicy, type DesktopPolicyState, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, POLICY_UI_PATH, type ProbeResult, type SendResult, apply, createDesktopPolicy, createTools, inject, isDesktopMode, name, readWorkspacePolicy, writeWorkspacePolicy };
+export { type BridgeStatus, type ChooseOptionResult, type ClickControlResult, type CloudStatus, Config, DESKTOP_POLICY_FILE, type DesktopMode, type DesktopPolicy, type DesktopPolicyState, DoubaoAdapter, DoubaoBridge, type DoubaoMessage, type DoubaoSnapshot, type HeadlessStatus, type NewChatResult, type OpenOptionsResult, POLICY_UI_PATH, type ProbeResult, type SendResult, type StartHeadlessOptions, type UiControl, type UiMode, type UiOption, type UiState, type UiTrigger, type WorkspaceKind, apply, createDesktopPolicy, createTools, doctor, findChromium, findDoubaoExe, getHeadlessStatus, headlessStatus, inject, isDesktopMode, launchDoubao, listDoubaoProcesses, name, quitDoubao, readWorkspacePolicy, startHeadlessDoubao, stopHeadlessDoubao, writeWorkspacePolicy };

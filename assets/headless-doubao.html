@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>豆包 - 无头版</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; background: #f5f6fa; color: #1f2329; }
+    #sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 190px; background: #16181f; color: #fff; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+    #sidebar .brand { font-size: 18px; font-weight: 700; padding: 4px 6px 10px; }
+    #sidebar .brand small { font-size: 11px; font-weight: 400; color: #8b93a7; margin-left: 4px; }
+    #sidebar button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: #262a36; color: #fff; text-align: left; cursor: pointer; font-size: 13px; }
+    #sidebar button:hover { background: #323746; }
+    #new-chat { background: #2b5cff !important; font-weight: 600; }
+    #sidebar .hint { margin-top: auto; font-size: 11px; color: #7b8397; line-height: 1.5; }
+    #main { margin-left: 190px; min-height: 100vh; display: flex; flex-direction: column; }
+    #main header { padding: 14px 24px; border-bottom: 1px solid #e6e8ef; background: #fff; display: flex; align-items: center; gap: 10px; }
+    #main header h2 { margin: 0; font-size: 15px; }
+    #model-badge { font-size: 12px; color: #5b6478; background: #eef1f8; padding: 2px 8px; border-radius: 999px; }
+    #chat { flex: 1; width: 100%; max-width: 860px; margin: 0 auto; padding: 20px 24px 120px; }
+    .message { display: flex; margin: 12px 0; }
+    .message.user { justify-content: flex-end; }
+    .message.assistant { justify-content: flex-start; }
+    .message [data-testid="message_text_content"] { max-width: 80%; padding: 10px 13px; border-radius: 10px; background: #fff; white-space: pre-wrap; word-break: break-word; box-shadow: 0 1px 2px rgba(16,24,40,.05); }
+    .message.user [data-testid="message_text_content"] { background: #2b5cff; color: #fff; }
+    #composer { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #e6e8ef; padding: 10px 16px 16px; }
+    #composer .bar { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .pills button, .pills select { padding: 5px 11px; border: 1px solid #d7dbe6; border-radius: 999px; background: #fff; color: #2a3140; font-size: 12px; cursor: pointer; }
+    .pills button[aria-pressed="true"] { background: #e8efff; border-color: #2b5cff; color: #1b49e0; font-weight: 600; }
+    .pills button[aria-expanded="true"] { border-color: #2b5cff; color: #1b49e0; }
+    .editor { display: flex; gap: 8px; align-items: flex-end; }
+    .tiptap { flex: 1; min-height: 46px; max-height: 180px; overflow: auto; border: 1px solid #d7dbe6; border-radius: 10px; padding: 10px 12px; background: #fff; outline: none; }
+    .tiptap:focus { border-color: #2b5cff; }
+    #flow-end-msg-send { height: 40px; padding: 0 18px; border: 0; border-radius: 10px; background: #2b5cff; color: #fff; font-weight: 600; cursor: pointer; }
+    #flow-end-msg-send:disabled { background: #aebbe6; }
+    #stop-button { height: 40px; padding: 0 14px; border: 1px solid #d7dbe6; border-radius: 10px; background: #fff; cursor: pointer; }
+    .menu { position: fixed; z-index: 100; min-width: 200px; background: #fff; border: 1px solid #d7dbe6; border-radius: 12px; padding: 6px; box-shadow: 0 12px 34px rgba(16,24,40,.16); }
+    .menu [role="option"], .menu [role="menuitem"], .menu [role="menuitemradio"] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .menu [role="option"]:hover, .menu [role="menuitem"]:hover, .menu [role="menuitemradio"]:hover { background: #eef2ff; }
+    .menu [aria-selected="true"], .menu [aria-checked="true"] { background: #e8efff; color: #1b49e0; font-weight: 600; }
+    .menu small { display: block; color: #8a91a3; font-weight: 400; font-size: 11px; }
+    #model-menu { left: 220px; bottom: 128px; }
+    #workspace-menu { left: 380px; bottom: 128px; }
+    #runtime-menu { left: 540px; bottom: 128px; }
+    #upload { display: none; }
+    #upload-hint { font-size: 12px; color: #5b6478; margin-left: 6px; }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">豆包<small>无头版</small></div>
+    <button id="new-chat" aria-label="新对话">＋ 新对话</button>
+    <button id="work-tab" aria-label="工作任务">工作任务</button>
+    <button id="chat-tab" aria-label="对话">对话</button>
+    <div class="hint">本地模拟页面 · 供 dsh-doubao-bridge 连接<br />不是真实豆包模型</div>
+  </aside>
+  <main id="main">
+    <header>
+      <h2 id="view-title">对话</h2>
+      <span id="model-badge">豆包 2.0 Pro · 默认工作区 · 本地电脑</span>
+    </header>
+    <div id="chat">
+      <div class="message assistant"><div data-testid="message_text_content">你好，我是无头豆包。可以切换模型、工作区和本地电脑/云电脑，也可以正常聊天。</div></div>
+    </div>
+    <div id="composer" data-testid="chat_input">
+      <div class="bar">
+        <div class="pills">
+          <button id="model-trigger" data-testid="model-selector" aria-haspopup="listbox" aria-expanded="false">豆包 2.0 Pro</button>
+          <button id="workspace-trigger" aria-haspopup="menu" aria-expanded="false">默认工作区</button>
+          <button id="deep-think" aria-pressed="false">深度思考</button>
+          <button id="web-search" aria-pressed="false">联网搜索</button>
+          <button id="runtime" style="display:none">本地电脑</button>
+          <span id="upload-hint"></span>
+        </div>
+        <div class="editor">
+          <div class="tiptap ProseMirror" contenteditable="true"><p><br></p></div>
+          <button id="flow-end-msg-send" aria-label="发送">发送</button>
+        </div>
+      </div>
+      <input id="upload" type="file" multiple />
+    </div>
+  </main>
+
+  <div id="model-menu" class="menu" role="listbox" aria-label="选择模型" hidden>
+    <div role="option" data-value="豆包 2.0 Pro" aria-selected="true">豆包 2.0 Pro<small>旗舰模型</small></div>
+    <div role="option" data-value="豆包 2.0" aria-selected="false">豆包 2.0<small>标准模型</small></div>
+    <div role="option" data-value="豆包 1.6 思考版" aria-selected="false">豆包 1.6 思考版<small>深度推理</small></div>
+  </div>
+  <div id="workspace-menu" class="menu" role="menu" aria-label="选择工作区" hidden>
+    <div role="menuitemradio" data-value="默认工作区" aria-checked="true">默认工作区</div>
+    <div role="menuitemradio" data-value="项目工作区" aria-checked="false">项目工作区</div>
+    <div role="menuitemradio" data-value="临时工作区" aria-checked="false">临时工作区</div>
+  </div>
+  <div id="runtime-menu" class="menu" role="menu" aria-label="运行环境" hidden>
+    <div role="menuitem" data-mode="cloud">云电脑</div>
+    <div role="menuitem" data-mode="local">本地电脑</div>
+  </div>
+
+  <script>
+    (function () {
+      const chat = document.getElementById('chat')
+      const editor = document.querySelector('.ProseMirror')
+      const send = document.getElementById('flow-end-msg-send')
+      const upload = document.getElementById('upload')
+      const uploadHint = document.getElementById('upload-hint')
+      const modelTrigger = document.getElementById('model-trigger')
+      const modelMenu = document.getElementById('model-menu')
+      const workspaceTrigger = document.getElementById('workspace-trigger')
+      const workspaceMenu = document.getElementById('workspace-menu')
+      const runtime = document.getElementById('runtime')
+      const runtimeMenu = document.getElementById('runtime-menu')
+      const title = document.getElementById('view-title')
+      const badge = document.getElementById('model-badge')
+      const deepThink = document.getElementById('deep-think')
+      const webSearch = document.getElementById('web-search')
+
+      window.__DSH_INPUTS__ = []
+      window.__DSH_UPLOADED__ = []
+
+      let model = '豆包 2.0 Pro'
+      let workspace = '默认工作区'
+      let runtimeMode = 'local'
+      let view = 'chat'
+      let streaming = false
+      let stopController = null
+
+      function refreshBadge() {
+        badge.textContent = model + ' · ' + workspace + ' · ' + (runtimeMode === 'cloud' ? '云电脑' : '本地电脑')
+      }
+
+      function hideMenus() {
+        for (const [menu, trigger] of [[modelMenu, modelTrigger], [workspaceMenu, workspaceTrigger], [runtimeMenu, runtime]]) {
+          menu.hidden = true
+          trigger.setAttribute('aria-expanded', 'false')
+        }
+      }
+
+      function toggleMenu(menu, trigger) {
+        const willOpen = menu.hidden
+        hideMenus()
+        if (willOpen) {
+          menu.hidden = false
+          trigger.setAttribute('aria-expanded', 'true')
+        }
+      }
+
+      document.addEventListener('mousedown', (event) => {
+        const target = event.target
+        if (target instanceof Element && (target.closest('.menu') || target.closest('.pills') || target.closest('.editor'))) return
+        hideMenus()
+      })
+
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') hideMenus()
+      })
+      modelTrigger.addEventListener('click', () => toggleMenu(modelMenu, modelTrigger))
+      workspaceTrigger.addEventListener('click', () => toggleMenu(workspaceMenu, workspaceTrigger))
+      runtime.addEventListener('click', () => toggleMenu(runtimeMenu, runtime))
+
+      for (const item of modelMenu.querySelectorAll('[role="option"]')) {
+        item.addEventListener('click', () => {
+          model = item.getAttribute('data-value') || model
+          modelTrigger.textContent = model
+          for (const other of modelMenu.querySelectorAll('[role="option"]')) other.setAttribute('aria-selected', other === item ? 'true' : 'false')
+          hideMenus()
+          refreshBadge()
+        })
+      }
+      for (const item of workspaceMenu.querySelectorAll('[role="menuitemradio"]')) {
+        item.addEventListener('click', () => {
+          workspace = item.getAttribute('data-value') || workspace
+          workspaceTrigger.textContent = workspace
+          for (const other of workspaceMenu.querySelectorAll('[role="menuitemradio"]')) other.setAttribute('aria-checked', other === item ? 'true' : 'false')
+          hideMenus()
+          refreshBadge()
+        })
+      }
+      for (const item of runtimeMenu.querySelectorAll('[role="menuitem"]')) {
+        item.addEventListener('click', () => {
+          runtimeMode = item.getAttribute('data-mode') || runtimeMode
+          runtime.textContent = runtimeMode === 'cloud' ? '云电脑' : '本地电脑'
+          if (view === 'work') title.textContent = '工作任务 · ' + runtime.textContent
+          hideMenus()
+          refreshBadge()
+        })
+      }
+      deepThink.addEventListener('click', () => deepThink.setAttribute('aria-pressed', deepThink.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'))
+      webSearch.addEventListener('click', () => webSearch.setAttribute('aria-pressed', webSearch.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'))
+
+      document.getElementById('work-tab').addEventListener('click', () => {
+        view = 'work'
+        title.textContent = '工作任务 · ' + (runtimeMode === 'cloud' ? '云电脑' : '本地电脑')
+        runtime.style.display = 'inline-block'
+        refreshBadge()
+      })
+      document.getElementById('chat-tab').addEventListener('click', () => {
+        view = 'chat'
+        title.textContent = '对话'
+        runtime.style.display = 'none'
+        refreshBadge()
+      })
+
+      document.getElementById('new-chat').addEventListener('click', () => {
+        stopStreaming()
+        chat.innerHTML = ''
+        add('assistant', '已开始新对话。我是无头豆包。')
+        editor.innerHTML = '<p><br></p>'
+        title.textContent = '对话'
+        view = 'chat'
+        runtime.style.display = 'none'
+        uploadHint.textContent = ''
+        hideMenus()
+      })
+
+      upload.addEventListener('change', () => {
+        const names = Array.from(upload.files || []).map((file) => file.name)
+        for (const name of names) window.__DSH_UPLOADED__.push(name)
+        if (names.length > 0) uploadHint.textContent = '已上传：' + names.join(', ')
+      })
+
+      function add(role, text) {
+        const row = document.createElement('div')
+        row.className = 'message ' + role
+        const content = document.createElement('div')
+        content.setAttribute('data-testid', 'message_text_content')
+        content.textContent = text
+        row.appendChild(content)
+        chat.appendChild(row)
+        return content
+      }
+
+      function lastUserText(text) {
+        const marker = '[USER]\n'
+        const index = text.lastIndexOf(marker)
+        if (index < 0) return text.slice(-120)
+        const rest = text.slice(index + marker.length)
+        const next = rest.search(/\n\[/u)
+        return (next < 0 ? rest : rest.slice(0, next)).trim().slice(0, 120)
+      }
+
+      function stateSuffix() {
+        const runtimeText = runtimeMode === 'cloud' ? '云电脑' : '本地电脑'
+        return '（模型：' + model + '｜工作区：' + workspace + '｜' + runtimeText + '）'
+      }
+
+      function composeReply(text) {
+        if (/compaction engine|压缩摘要|compact the conversation/i.test(text)) {
+          return ['## Primary Request and Intent', '- 无头豆包压缩请求', '', '## Next Step', '- 继续'].join('\n')
+        }
+        if (/请调用\s*bash|调用\s*bash\s*工具/.test(text) && !/\[TOOL_RESULT/.test(text)) {
+          return '```json\n{"tool_calls":[{"name":"bash","arguments":{"command":"echo dsh-tool-ok","description":"run echo"}}]}\n```'
+        }
+        if (/请加载云电脑技能/.test(text) && /\[DSH_SKILLS v1\]/.test(text) && !/\[TOOL_RESULT/.test(text)) {
+          return '```json\n{"tool_calls":[{"name":"skill","arguments":{"name":"doubao-cloud-computer"}}]}\n```'
+        }
+        if (/\[TOOL_RESULT/.test(text)) {
+          if (/<skill_content name="doubao-cloud-computer"/.test(text)) return '云电脑技能已加载：使用 doubao_cloud_task。'
+          return text.includes('dsh-tool-ok') ? '工具执行结果：dsh-tool-ok' : '工具结果已收到'
+        }
+        if (/\[DSH_ATTACHMENTS\]/.test(text)) return '已收到附件。这是无头豆包的附件测试回复。'
+        if (text.includes('长回复测试')) return '长回复：' + '流式分片'.repeat(300)
+        if (view === 'work' && runtimeMode === 'cloud') return '云电脑收到：' + lastUserText(text) + stateSuffix()
+        return '收到：' + lastUserText(text) + stateSuffix()
+      }
+
+      function stopStreaming() {
+        if (stopController !== null) {
+          window.clearInterval(stopController.timer)
+          stopController.button.remove()
+          stopController = null
+        }
+        streaming = false
+      }
+
+      function submit() {
+        if (streaming) return
+        const text = (editor.innerText || '').trim()
+        if (text === '') return
+        window.__DSH_INPUTS__.push(text)
+        add('user', text)
+        editor.innerHTML = '<p><br></p>'
+        const target = add('assistant', '')
+        const full = composeReply(text)
+        const step = full.length > 600 ? 6 : 4
+        let index = 0
+        streaming = true
+        const stopButton = document.createElement('button')
+        stopButton.id = 'stop-button'
+        stopButton.setAttribute('data-testid', 'stop-button')
+        stopButton.setAttribute('aria-label', '停止生成')
+        stopButton.textContent = '停止'
+        stopButton.addEventListener('click', () => {
+          stopStreaming()
+        })
+        send.parentElement.appendChild(stopButton)
+        const timer = window.setInterval(() => {
+          index += step
+          target.textContent = full.slice(0, index)
+          if (index >= full.length) {
+            window.clearInterval(timer)
+            target.textContent = full
+            stopButton.remove()
+            streaming = false
+            stopController = null
+          }
+        }, 16)
+        stopController = { timer, button: stopButton, target }
+      }
+
+      send.addEventListener('click', submit)
+      refreshBadge()
+
+      window.__HEADLESS_DOUBAO__ = {
+        version: 1,
+        model: () => model,
+        workspace: () => workspace,
+        runtime: () => runtimeMode,
+        view: () => view,
+      }
+    })()
+  </script>
+</body>
+</html>
